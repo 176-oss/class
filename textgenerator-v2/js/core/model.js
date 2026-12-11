@@ -80,7 +80,8 @@ export function defaultSettings(now = new Date()) {
     forbidden: copyForbidden(),
     modelsAuto: true, // 내 키로 쓸 수 있는 Gemini 모델을 최신순으로 자동 사용 (끄면 아래 models 목록)
     models: [...DEFAULT_MODELS],
-    batchIntervalSec: 5,
+    batchIntervalSec: 5, // 한 명씩 보낼 때(batchConcurrency 1)만 쓰는 간격
+    batchConcurrency: 30, // 일괄 초안·AI 점검을 동시에 보내는 학생 수 (1이면 예전처럼 한 명씩)
     keyStorage: 'local',
     devFakeAI: false,
     aiCheck: false, // 작성 표의 AI 점검 켜기
@@ -186,4 +187,15 @@ export function migrate(data, fromVersion) {
   }
   if (out && typeof out === 'object' && 'schemaVersion' in out) out = { ...out, schemaVersion: SCHEMA_VERSION };
   return out;
+}
+
+/** 일괄 실행 옵션: 동시에 보낼 수, 한 명씩일 때 간격, 잠시 실패한 것 다시 하기(2번, 20초 뒤) */
+export function batchOptions(settings) {
+  const n = Math.max(1, Math.min(40, Math.floor(Number(settings?.batchConcurrency ?? 30)) || 1));
+  return {
+    concurrency: n,
+    intervalMs: n === 1 ? (Number(settings?.batchIntervalSec) || 5) * 1000 : 0,
+    retries: 2,
+    retryDelayMs: 20000,
+  };
 }

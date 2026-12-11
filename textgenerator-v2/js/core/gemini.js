@@ -138,7 +138,7 @@ let modelsListener = null;
 export function onModelsRepaired(fn) { modelsListener = typeof fn === 'function' ? fn : null; }
 
 /** 시험용: 기억한 목록 비우기 */
-export function clearModelListCache() { listCache = { key: '', at: 0, names: null }; }
+export function clearModelListCache() { listCache = { key: '', at: 0, names: null }; listInflight = null; }
 
 /** 내 키로 generateContent 를 쓸 수 있는 모델 이름 목록 (models/ 뺀 이름) */
 export async function listModels({ apiKey, fetchImpl = globalThis.fetch, timeoutMs = 15000, signal } = {}) {
@@ -212,12 +212,18 @@ export function repairModels(current, available) {
   return [...keep, ...extras].slice(0, Math.max(AUTO_MODEL_COUNT, keep.length));
 }
 
+let listInflight = null; // { key, promise } 여러 학생을 동시에 보낼 때 목록 요청은 한 번만
+
 async function availableModels({ apiKey, fetchImpl, signal }) {
   const key = String(apiKey);
   if (listCache.names && listCache.key === key && Date.now() - listCache.at < LIST_TTL_MS) return listCache.names;
-  const names = await listModels({ apiKey, fetchImpl, signal });
-  listCache = { key, at: Date.now(), names };
-  return names;
+  if (listInflight && listInflight.key === key) return listInflight.promise;
+  const promise = listModels({ apiKey, fetchImpl, signal }).then((names) => {
+    listCache = { key, at: Date.now(), names };
+    return names;
+  }).finally(() => { if (listInflight?.promise === promise) listInflight = null; });
+  listInflight = { key, promise };
+  return promise;
 }
 
 /** 다 실패했을 때 보여 줄 오류: 마지막이 '모델 없음'이면 그 앞의 다른 오류(한도·혼잡)가 더 쓸모 있음 */

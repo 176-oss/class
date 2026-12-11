@@ -322,3 +322,13 @@ test('callGemini: autoModels=false 면 목록을 받지 않음', async () => {
   await assert.rejects(callGemini({ models: ['m1'], apiKey: KEY, prompt: PROMPT, fetchImpl, autoModels: false }), (e) => e.kind === 'model');
   assert.equal(fetchImpl.calls.length, 1);
 });
+
+test('callGemini latest: 동시에 여러 명 보내도 모델 목록 요청은 한 번', async () => {
+  clearModelListCache();
+  const fetchImpl = fakeFetch((url, init) => (init.method === 'GET'
+    ? new Promise((r) => setTimeout(() => r(res(200, listBody(['gemini-9-flash']))), 5))
+    : res(200, okBody(['답임.']))));
+  const outs = await Promise.all(Array.from({ length: 10 }, () => callGemini({ models: ['m1'], latest: true, apiKey: KEY, prompt: PROMPT, fetchImpl })));
+  assert.ok(outs.every((o) => o.model === 'gemini-9-flash'));
+  assert.equal(fetchImpl.calls.filter((c) => c.init.method === 'GET').length, 1);
+});

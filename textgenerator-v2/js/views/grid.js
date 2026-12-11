@@ -4,7 +4,7 @@
 import { h, clear, icon, debounce } from '../dom.js';
 import { toast, announce, chip, seg, badge, alertBox, emptyState, field, progressBar, openTool, openDialog } from '../ui.js';
 import * as store from '../store.js';
-import { AREA_LABELS, STATUS_LABELS, TRAITS_BY_AREA, KIND_LABELS, newCandidate, deriveStatus, recordKey } from '../core/model.js';
+import { AREA_LABELS, STATUS_LABELS, TRAITS_BY_AREA, KIND_LABELS, newCandidate, deriveStatus, recordKey, batchOptions } from '../core/model.js';
 import { byteLength, byteLevel } from '../core/bytes.js';
 import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
 import { pickExamples } from '../core/style.js';
@@ -177,7 +177,7 @@ function runAiCheck() {
   const job = { label: 'AI 점검', total: targets.length, done: 0, failed: [], short: 0, stopReason: '', batch: null, summary: () => `${targets.length}명 점검했습니다` };
   job.batch = createBatch({
     targets: targets.map((r) => r.rec.id),
-    intervalMs: (Number(settings.batchIntervalSec) || 5) * 1000,
+    ...batchOptions(settings),
     onProgress: (st) => { job.done = st.done + st.skipped + st.failed.length; job.failed = st.failed; job.stopReason = st.stopReason ? (st.stopMessage || '오류로 멈췄습니다') : ''; renderJob(); },
     run: async (rid) => {
       const rec = store.state.records.get(rid);
@@ -723,12 +723,11 @@ function startJob({ ids, label, makeRecord, onText }) {
   flushEdits();
   const roster = rosterAll();
   const settings = store.state.settings;
-  const interval = (Number(settings.batchIntervalSec) || 5) * 1000;
   G.short = new Set();
   const failed = [];
   const job = { label, total: ids.length, done: 0, failed, short: 0, stopReason: '', batch: null };
   job.batch = createBatch({
-    targets: ids, intervalMs: interval,
+    targets: ids, ...batchOptions(settings),
     onProgress: (st) => { job.done = st.done + st.skipped + st.failed.length; job.failed = st.failed; job.stopReason = st.stopReason ? (st.stopMessage || '오류로 멈췄습니다') : ''; job.running = st.running; renderJob(); },
     run: async (rid) => {
       const rec = store.state.records.get(rid);
@@ -771,7 +770,7 @@ function renderJob() {
   const running = j.batch.state.running;
   clear(els.job,
     h('div', { class: 'row grid-job' },
-      h('strong', {}, j.label), h('span', { class: 'small num', 'aria-live': 'polite' }, `${j.done}/${j.total}명${j.short ? ` · 메모 부족 ${j.short}` : ''}${j.failed.length ? ` · 실패 ${j.failed.length}` : ''}`),
+      h('strong', {}, j.label), h('span', { class: 'small num', 'aria-live': 'polite' }, `${j.done}/${j.total}명${j.short ? ` · 메모 부족 ${j.short}` : ''}${j.batch.state.retrying ? ` · 잠시 뒤 다시 시도 ${j.batch.state.retrying}` : ''}${j.failed.length ? ` · 실패 ${j.failed.length}` : ''}`),
       running ? h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => { j.batch.stop(); } }, '멈추기')
         : h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => { j.stopReason = ''; Promise.resolve(j.batch.resume()).finally(() => { if (!j.batch.state.running && j.batch.state.next >= j.total) finishJob(); }); renderJob(); } }, '이어서 하기'),
       !running ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => finishJob() }, '그만하기') : null),
@@ -1161,7 +1160,7 @@ function makeShared() {
   const target = candidateTarget(sel.length);
   job.batch = createBatch({
     targets: Array.from({ length: calls }, (_, i) => String(i)),
-    intervalMs: (Number(settings.batchIntervalSec) || 5) * 1000,
+    ...batchOptions(settings),
     onProgress: (st) => { job.done = st.done + st.skipped + st.failed.length; job.failed = st.failed; job.stopReason = st.stopReason ? (st.stopMessage || '오류로 멈췄습니다') : ''; renderJob(); },
     run: async () => {
       const left = target - G.cands.length;
