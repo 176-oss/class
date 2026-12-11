@@ -178,3 +178,20 @@ test('고른 학생 작성 내용 지우기: 고른 것만, 완료는 건너뜀(
   assert.deepEqual(p.patches[1], { id: 'c', patch: { final: '', memo: '', status: 'unset' }, before: { final: '완료 글', memo: '메모', status: 'done' } });
   assert.equal(planClear(recs, { memo: true }).summary.cleared, 1);
 });
+
+import { matchStudent, choseong } from '../js/core/grid.js';
+
+test('학생 찾기: 이름 일부, 초성, 번호, 학번, 여러 낱말', () => {
+  const st = { studentId: '30512', name: '김가온' };
+  assert.equal(choseong('김가온'), 'ㄱㄱㅇ');
+  assert.ok(matchStudent(st, '가온'));
+  assert.ok(matchStudent(st, 'ㄱㄱㅇ'));
+  assert.ok(matchStudent(st, 'ㄱㅇ'));
+  assert.ok(matchStudent(st, '12'));
+  assert.ok(!matchStudent(st, '1'), '번호는 정확히 같아야 함');
+  assert.ok(matchStudent(st, '305'));
+  assert.ok(matchStudent(st, '30512'));
+  assert.ok(matchStudent(st, '도윤 가온'));
+  assert.ok(!matchStudent(st, '도윤'));
+  assert.ok(!matchStudent(st, '   '));
+});
