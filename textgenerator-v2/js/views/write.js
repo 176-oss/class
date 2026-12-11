@@ -5,7 +5,7 @@ import {
   progressBar, LEVEL_TEXT, formatDateTime,
 } from '../ui.js';
 import * as store from '../store.js';
-import { STATUS_LABELS, LENGTH_LABELS, TRAITS_BY_AREA, KIND_LABELS, deriveStatus, newCandidate, normalizeCandidates } from '../core/model.js';
+import { STATUS_LABELS, LENGTH_LABELS, TRAITS_BY_AREA, KIND_LABELS, deriveStatus, newCandidate, normalizeCandidates, batchOptions } from '../core/model.js';
 import { byteLength, byteLevel } from '../core/bytes.js';
 import { cleanText, STYLE_OVERLAP_TEXT } from '../core/check.js';
 import { generateDrafts, refineDraft, AiError } from '../core/gemini.js';
@@ -794,7 +794,7 @@ function openBatchDialog() {
   if (!records.length) { toast('반에 학생이 없습니다'); return; }
   const selectedIds = [...S.selected].filter((sid) => c.studentIds.includes(sid)).map((sid) => recordOf(sid).id);
   let mode = selectedIds.length ? 'selected' : 'unwritten';
-  const interval = Number(store.state.settings.batchIntervalSec) || 5;
+  const opts = batchOptions(store.state.settings);
   const noKey = !ctx.isFakeAI() && !ctx.hasKey();
   // 일괄 초안도 같은 내 스타일 (기본 켬). 영역이 하나라 한 번만 고름
   const picked = pickExamples(store.getStyles(), a.area, a.subject);
@@ -819,7 +819,7 @@ function openBatchDialog() {
           h('p', { class: 'small muted' }, `고른 학생 ${selectedIds.length}명 중 완료 ${doneCount}명은 건너뜁니다.`),
           h('p', { class: 'small' }, `이미 있는 초안은 새 초안으로 바뀝니다(최종본은 그대로).${hasDraft ? ` 초안이 있는 학생: ${hasDraft}명` : ''}`))
         : h('p', { class: 'small muted' }, `메모는 있고 초안과 최종본이 빈 학생만 합니다. 완료 ${doneCount}명은 건너뜁니다.`),
-      h('p', { class: 'small muted' }, `한 명마다 ${interval}초 간격을 둡니다 (설정에서 바꿀 수 있음). 결과는 각 학생의 AI 초안 칸에 들어가고 최종본은 건드리지 않습니다.`),
+      h('p', { class: 'small muted' }, `${opts.concurrency > 1 ? `${opts.concurrency}명까지 동시에 보내고, 한도·혼잡으로 잠시 안 된 학생은 20초 뒤에 다시 합니다` : `한 명마다 ${opts.intervalMs / 1000}초 간격을 둡니다`} (설정에서 바꿀 수 있음). 결과는 각 학생의 AI 초안 칸에 들어가고 최종본은 건드리지 않습니다.`),
       noKey ? alertBox('warn', '설정에서 API 키를 먼저 넣어 주세요.') : null,
       mode === 'selected' && !selectedIds.length ? alertBox('info', '표에서 학생을 먼저 고르거나, 미작성 학생을 고르세요.') : null);
   }
@@ -887,7 +887,7 @@ function openBatchDialog() {
     batchShort = new Set();
     batch = createBatch({
       targets,
-      intervalMs: interval * 1000,
+      ...batchOptions(settings),
       onProgress: () => { batchUi?.showState(); },
       run: async (rid) => {
         const rec = store.state.records.get(rid);
