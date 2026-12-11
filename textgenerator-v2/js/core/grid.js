@@ -345,3 +345,31 @@ export function parseEventList(input, year) {
   if (events.length > 300) { errors.push('행사는 300개까지만 씁니다.'); events.length = 300; }
   return { events, errors };
 }
+
+// ---------- 학생 찾기 (칩 판 검색) ----------
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+
+/** 한글 이름의 초성 ('김가온' -> 'ㄱㄱㅇ'). 한글 아닌 글자는 그대로 */
+export function choseong(text) {
+  return Array.from(String(text ?? '')).map((c) => {
+    const code = c.charCodeAt(0) - 0xac00;
+    return code >= 0 && code < 11172 ? CHO[Math.floor(code / 588)] : c;
+  }).join('');
+}
+
+/**
+ * 검색어에 맞는 학생인지. 이름 일부('가온'), 초성('ㄱㄱㅇ'), 번호('12'), 학번 일부('30512')로 찾는다.
+ * 검색어 여러 개를 띄어 쓰면 하나라도 맞으면 찾음 ('가온 도윤').
+ */
+export function matchStudent(student, query) {
+  const words = String(query ?? '').trim().split(/[\s,]+/).filter(Boolean);
+  if (!words.length) return false;
+  const name = String(student?.name ?? '').replace(/\s+/g, '');
+  const id = String(student?.studentId ?? '');
+  const num = /^\d{5}$/.test(id) ? String(Number(id.slice(3))) : '';
+  return words.some((w) => {
+    if (/^\d+$/.test(w)) return w.length <= 2 ? num === String(Number(w)) : id.includes(w);
+    if (/^[ㄱ-ㅎ]+$/.test(w)) return choseong(name).includes(w);
+    return name.includes(w);
+  });
+}

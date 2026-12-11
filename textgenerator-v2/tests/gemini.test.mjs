@@ -204,3 +204,86 @@ test('callGemini: 200 이지만 차단된 응답은 blocked', async () => {
   await assert.rejects(callGemini({ models: ['m1', 'm2'], apiKey: KEY, prompt: PROMPT, fetchImpl }), (e) => e.kind === 'blocked');
   assert.equal(fetchImpl.calls.length, 1);
 });
+
+// ---------- 모델 자동 연동 ----------
+import { listModels, rankTextModels, repairModels, clearModelListCache, onModelsRepaired } from '../js/core/gemini.js';
+
+const listBody = (names) => JSON.stringify({
+  models: names.map((n) => ({ name: `models/${n}`, supportedGenerationMethods: n.includes('embedding') ? ['embedContent'] : ['generateContent'] })),
+});
+
+test('rankTextModels: flash 글쓰기 모델만, -latest 별칭과 정식판과 높은 버전 먼저', () => {
+  const out = rankTextModels([
+    'gemini-2.5-flash', 'gemini-3.5-flash-preview-11-2026', 'gemini-3.5-flash', 'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-preview-tts', 'gemini-3.5-pro', 'gemini-flash-latest', 'gemini-2.5-flash-image', 'gemma-3-27b-it',
+  ]);
+  assert.deepEqual(out, ['gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-preview-11-2026']);
+});
+
+test('repairModels: 없어진 모델을 빼고 쓸 수 있는 모델로 채움, 순서 유지', () => {
+  const out = repairModels(['old-model', 'gemini-2.5-flash', 'gone-lite'], ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
+  assert.deepEqual(out, ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash']);
+});
+
+test('listModels: 키는 헤더로, generateContent 되는 것만, 다음 쪽까지', async () => {
+  const fetchImpl = fakeFetch([
+    res(200, JSON.stringify({ models: [{ name: 'models/a-flash', supportedGenerationMethods: ['generateContent'] }], nextPageToken: 'p2' })),
+    res(200, listBody(['b-flash', 'text-embedding-004'])),
+  ]);
+  const names = await listModels({ apiKey: KEY, fetchImpl });
+  assert.deepEqual(names, ['a-flash', 'b-flash']);
+  assert.ok(!fetchImpl.calls[0].url.includes(KEY));
+  assert.equal(fetchImpl.calls[0].init.headers['x-goog-api-key'], KEY);
+  assert.ok(fetchImpl.calls[1].url.includes('pageToken=p2'));
+});
+
+test('callGemini: 모델이 모두 404면 쓸 수 있는 모델 목록을 받아 새 모델로 다시 시도하고 목록을 알림', async () => {
+  clearModelListCache();
+  const fetchImpl = fakeFetch((url) => {
+    if (/\/models\?/.test(url)) return res(200, listBody(['gemini-9-flash', 'gemini-9-flash-lite', 'text-embedding-004']));
+    if (url.includes('/gemini-9-flash-lite:')) return res(200, okBody(['새 모델 답임.']));
+    return res(404, '{"error":{"code":404,"message":"models/old is not found","status":"NOT_FOUND"}}');
+  });
+  let told = null;
+  let global = null;
+  onModelsRepaired((m) => { global = m; });
+  const out = await callGemini({ models: ['old-1', 'old-2'], apiKey: KEY, prompt: PROMPT, fetchImpl, onModels: (m) => { told = m; } });
+  onModelsRepaired(null);
+  assert.equal(out.model, 'gemini-9-flash-lite');
+  assert.deepEqual(out.models, ['gemini-9-flash-lite', 'gemini-9-flash']);
+  assert.deepEqual(told, out.models);
+  assert.deepEqual(global, out.models);
+  assert.ok(out.text.includes('새 모델 답임.'));
+});
+
+test('callGemini: 앞 모델이 성공해도 뒤에서 404를 만나면 목록만 고침', async () => {
+  clearModelListCache();
+  const fetchImpl = fakeFetch((url) => {
+    if (/\/models\?/.test(url)) return res(200, listBody(['ok-flash', 'gemini-9-flash']));
+    if (url.includes('/gone:')) return res(404, 'not found');
+    return res(200, okBody(['답임.']));
+  });
+  const out = await callGemini({ models: ['gone', 'ok-flash'], apiKey: KEY, prompt: PROMPT, fetchImpl });
+  assert.equal(out.model, 'ok-flash');
+  assert.deepEqual(out.models, ['ok-flash', 'gemini-9-flash']);
+});
+
+test('callGemini: 마지막이 404여도 앞의 한도 오류를 보여 줌, 목록을 못 받아도 원래 오류', async () => {
+  clearModelListCache();
+  const fetchImpl = fakeFetch((url) => {
+    if (/\/models\?/.test(url)) return new Error('offline');
+    if (url.includes('/m1:')) return res(429, 'GenerateRequestsPerMinute');
+    return res(404, 'not found');
+  });
+  await assert.rejects(
+    callGemini({ models: ['m1', 'm2'], apiKey: KEY, prompt: PROMPT, fetchImpl }),
+    (e) => e.kind === 'quota-minute' && e.model === 'm1',
+  );
+});
+
+test('callGemini: autoModels=false 면 목록을 받지 않음', async () => {
+  clearModelListCache();
+  const fetchImpl = fakeFetch(() => res(404, 'not found'));
+  await assert.rejects(callGemini({ models: ['m1'], apiKey: KEY, prompt: PROMPT, fetchImpl, autoModels: false }), (e) => e.kind === 'model');
+  assert.equal(fetchImpl.calls.length, 1);
+});

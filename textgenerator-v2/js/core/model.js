@@ -54,7 +54,8 @@ export const DEFAULT_LIMITS = {
   middle: { ...LIMITS },
 };
 
-export const DEFAULT_MODELS = ['gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+// 끝의 -latest 는 구글이 늘 최신 flash 로 이어 주는 별칭. 앞 모델이 내려가도 이것으로 이어 쓴다
+export const DEFAULT_MODELS = ['gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'];
 
 function currentSchoolTerm(now) {
   const month = now.getMonth() + 1; // 1~12

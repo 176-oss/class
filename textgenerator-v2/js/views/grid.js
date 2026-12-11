@@ -10,7 +10,7 @@ import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
 import { writeBatch, groupsForCheck } from '../core/handoff.js';
-import { checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList } from '../core/grid.js';
+import { checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList, matchStudent } from '../core/grid.js';
 import { readSheetFile } from '../xlsx-io.js';
 
 const G = {
@@ -36,6 +36,7 @@ const G = {
   cands: [], // shared 방식의 후보 글 (최대 6개, 화면 메모리)
   assign: new Map(), // 기록 id -> 후보 번호
   candBusy: false,
+  boardQuery: '', // 칩 판 학생 찾기 검색어
   inited: false,
 };
 
@@ -451,27 +452,79 @@ const boardIds = (cls) => store.studentsOf(cls).map((st) => ({ st, id: recordKey
 function renderBoard() {
   if (!els.board) return;
   const kinds = G.area === 'subject' || G.area === 'club';
-  const list = kinds ? classesForArea().filter((c) => !G.hidden.has(c.id)) : [];
-  if (!list.length) { clear(els.board); els.board.hidden = true; return; }
+  const all = kinds ? classesForArea() : [];
+  if (!all.length) { clear(els.board); els.board.hidden = true; return; }
   els.board.hidden = false;
+  const search = h('input', {
+    class: 'input board-search', type: 'search', id: 'board-search', autocomplete: 'off', spellcheck: 'false',
+    value: G.boardQuery, placeholder: '이름, 초성(ㄱㄱㅇ), 번호, 학번으로 찾기',
+    'aria-describedby': 'board-search-hint',
+    oninput: (e) => { G.boardQuery = e.target.value; renderBoardBody(); },
+    onkeydown: (e) => {
+      if (e.key === 'Escape' && G.boardQuery) { e.preventDefault(); e.target.value = ''; G.boardQuery = ''; renderBoardBody(); return; }
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      const found = boardMatches();
+      if (found.length !== 1) { announce(found.length ? `${found.length}명을 찾았습니다. 더 좁혀 주세요.` : '찾은 학생이 없습니다.'); return; }
+      const { st, id } = found[0];
+      if (G.selected.has(id)) G.selected.delete(id); else G.selected.add(id);
+      announce(`${st.name} ${G.selected.has(id) ? '고름' : '풂'}`);
+      e.target.value = ''; G.boardQuery = '';
+      onSelection(); renderBoardBody();
+      document.getElementById('board-search')?.focus();
+    },
+  });
+  els.boardBody = h('div', { class: 'stack gap-2' });
   clear(els.board,
     h('div', { class: 'row-between' }, h('h2', { class: 'section-title' }, '학생 고르기'),
       h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: clearSelection }, '선택 모두 해제')),
-    h('p', { class: 'small muted' }, '이름을 눌러 고르고 다시 누르면 풉니다. 밑줄이 있는 학생은 최종본이 이미 있습니다.'),
-    list.map((cls) => {
-      const members = boardIds(cls);
-      return h('section', { class: 'stack gap-1 board-class', 'aria-label': `${cls.name} 학생 고르기` },
+    field('학생 찾기', search),
+    h('p', { class: 'small muted', id: 'board-search-hint' }, '모든 반에서 찾습니다. 한 명만 찾으면 Enter로 바로 고르고, 여러 명은 띄어 써서 함께 찾습니다 (예: 가온 도윤). Esc로 지웁니다. 이름을 눌러 고르고 다시 누르면 풉니다. 밑줄이 있는 학생은 최종본이 이미 있습니다.'),
+    els.boardBody);
+  renderBoardBody();
+}
+
+/** 검색어에 맞는 학생 (보이는 반과 숨긴 반 모두) */
+function boardMatches() {
+  const out = [];
+  for (const cls of classesForArea()) for (const m of boardIds(cls)) if (matchStudent(m.st, G.boardQuery)) out.push({ ...m, cls });
+  return out;
+}
+
+const boardChip = (cls, st, id, label) => h('button', {
+  type: 'button', class: 'chip board-chip', 'data-board-id': id, 'data-cls': cls.id, 'aria-pressed': String(G.selected.has(id)),
+  title: `${cls.name} ${st.studentId} ${st.name}`,
+  onclick: () => { if (G.selected.has(id)) G.selected.delete(id); else G.selected.add(id); onSelection(); },
+}, label);
+
+function renderBoardBody() {
+  if (!els.boardBody) return;
+  const numOf = (st) => Number(String(st.studentId).slice(3)) || st.studentId;
+  if (G.boardQuery.trim()) {
+    const found = boardMatches();
+    clear(els.boardBody, found.length
+      ? h('section', { class: 'stack gap-1 board-class', 'aria-label': '찾은 학생' },
         h('div', { class: 'row' },
-          h('strong', {}, `${cls.name}${cls.subject ? ` (${cls.subject})` : ''}`),
-          h('span', { class: 'small muted num', 'data-board-count': cls.id }),
-          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => G.selected.add(m.id)); onSelection(); } }, '반 전체'),
-          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => G.selected.delete(m.id)); onSelection(); } }, '반 해제')),
-        h('div', { class: 'board-grid', role: 'group', 'aria-label': `${cls.name} 학생` }, members.map(({ st, id }) => h('button', {
-          type: 'button', class: 'chip board-chip', 'data-board-id': id, 'data-cls': cls.id, 'aria-pressed': String(G.selected.has(id)),
-          title: `${st.studentId} ${st.name}`,
-          onclick: () => { if (G.selected.has(id)) G.selected.delete(id); else G.selected.add(id); onSelection(); },
-        }, `${Number(String(st.studentId).slice(3)) || st.studentId} ${st.name}`))));
-    }));
+          h('strong', {}, `찾은 학생 ${found.length}명`),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { found.forEach((m) => G.selected.add(m.id)); onSelection(); } }, '찾은 학생 모두 고르기'),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { found.forEach((m) => G.selected.delete(m.id)); onSelection(); } }, '찾은 학생 풀기')),
+        h('div', { class: 'board-grid board-grid-wide', role: 'group', 'aria-label': '찾은 학생' },
+          found.map(({ cls, st, id }) => boardChip(cls, st, id, `${cls.name} ${numOf(st)} ${st.name}`))))
+      : h('p', { class: 'small muted', role: 'status' }, '찾은 학생이 없습니다.'));
+    syncBoard();
+    return;
+  }
+  const list = classesForArea().filter((c) => !G.hidden.has(c.id));
+  clear(els.boardBody, list.length ? list.map((cls) => {
+    const members = boardIds(cls);
+    return h('section', { class: 'stack gap-1 board-class', 'aria-label': `${cls.name} 학생 고르기` },
+      h('div', { class: 'row' },
+        h('strong', {}, `${cls.name}${cls.subject ? ` (${cls.subject})` : ''}`),
+        h('span', { class: 'small muted num', 'data-board-count': cls.id }),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => G.selected.add(m.id)); onSelection(); } }, '반 전체'),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => G.selected.delete(m.id)); onSelection(); } }, '반 해제')),
+      h('div', { class: 'board-grid', role: 'group', 'aria-label': `${cls.name} 학생` }, members.map(({ st, id }) => boardChip(cls, st, id, `${numOf(st)} ${st.name}`))));
+  }) : h('p', { class: 'small muted' }, '위에서 반을 체크하면 그 반 학생이 여기 나옵니다. 반을 열지 않아도 이름으로 찾아 고를 수 있습니다.'));
   syncBoard();
 }
 
@@ -1250,7 +1303,7 @@ function renderAll() {
     h('div', { class: 'write-toolbar' },
       h('div', { class: 'tabs', role: 'tablist', 'aria-label': '영역' }, areas.map((a) => h('button', {
         type: 'button', class: 'tab', role: 'tab', 'aria-selected': a === G.area, tabindex: a === G.area ? '0' : '-1',
-        onclick: () => { flushEdits(); G.area = a; G.selected.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; ctx.setParams('write', { area: a }); renderAll(); },
+        onclick: () => { flushEdits(); G.area = a; G.selected.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); renderAll(); },
       }, AREA_LABELS[a]))),
       h('button', { type: 'button', class: 'btn btn-secondary', onclick: sendToChecker }, icon('send'), '점검기로 보내기'),
       h('div', { class: 'field' }, h('span', { class: 'label', id: 'grid-class-label' }, G.area === 'subject' ? '명단을 불러올 반 (체크)' : '보이는 반'),

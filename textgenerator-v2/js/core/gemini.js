@@ -120,16 +120,100 @@ async function callOnce({ model, apiKey, prompt, fetchImpl, timeoutMs, signal })
   }
 }
 
-/**
- * 모델 목록 순서대로 시도. quota-minute/quota-day/busy/model 오류면 다음 모델.
- * 다 실패하면 마지막 AiError 를 던짐.
- * @returns {Promise<{ text: string, model: string }>}
- */
-export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {}) {
+// ---------- 모델 자동 연동 ----------
+// 구글이 옛 모델을 내리면 404 가 난다. 그때 내 키로 쓸 수 있는 모델 목록(ListModels)을 받아
+// 설정 목록에서 없어진 모델을 빼고 새 모델로 채운다. 목록은 키마다 10분 동안 기억한다.
+
+const LIST_TTL_MS = 10 * 60 * 1000;
+const AUTO_MODEL_COUNT = 3;
+const SKIP_MODEL = /(tts|image|live|audio|embedding|thinking|computer|native|robotics|-exp|learnlm|aqa)/i;
+let listCache = { key: '', at: 0, names: null };
+let modelsListener = null;
+
+/** 모델 목록이 자동으로 바뀌면 부를 함수 (앱이 설정에 저장) */
+export function onModelsRepaired(fn) { modelsListener = typeof fn === 'function' ? fn : null; }
+
+/** 시험용: 기억한 목록 비우기 */
+export function clearModelListCache() { listCache = { key: '', at: 0, names: null }; }
+
+/** 내 키로 generateContent 를 쓸 수 있는 모델 이름 목록 (models/ 뺀 이름) */
+export async function listModels({ apiKey, fetchImpl = globalThis.fetch, timeoutMs = 15000, signal } = {}) {
   if (!apiKey || !String(apiKey).trim()) throw new AiError('key', 'API 키가 없음');
-  const list = (Array.isArray(models) && models.length ? models : DEFAULT_MODELS).map(cleanModelName).filter(Boolean);
-  if (typeof fetchImpl !== 'function') throw new AiError('network', 'fetch 를 쓸 수 없음');
-  let lastErr = null;
+  const names = [];
+  let pageToken = '';
+  for (let page = 0; page < 5; page++) {
+    const url = `${API_BASE}?pageSize=1000${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onAbort = () => controller.abort();
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    let res;
+    let bodyText;
+    try {
+      res = await fetchImpl(url, { method: 'GET', headers: { 'x-goog-api-key': String(apiKey) }, signal: controller.signal });
+      bodyText = await res.text();
+    } catch (err) {
+      throw new AiError('network', `모델 목록을 받지 못함: ${err?.message || err}`);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
+    }
+    if (!res.ok) throw classifyError(res.status, bodyText);
+    let data;
+    try { data = JSON.parse(bodyText); } catch { throw new AiError('parse', '모델 목록이 JSON 이 아님'); }
+    for (const m of Array.isArray(data?.models) ? data.models : []) {
+      const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+      if (methods.includes('generateContent') && m?.name) names.push(cleanModelName(m.name));
+    }
+    pageToken = data?.nextPageToken || '';
+    if (!pageToken) break;
+  }
+  return names;
+}
+
+/** 글쓰기에 맞는 flash 계열만 골라 좋은 순서로: -latest 별칭, 정식판, 높은 버전, lite 먼저 */
+export function rankTextModels(names) {
+  const score = (n) => {
+    const alias = /-latest$/.test(n) ? 1 : 0;
+    const preview = /preview/.test(n) ? 1 : 0;
+    const v = n.match(/^gemini-(\d+(?:\.\d+)?)/);
+    const version = v ? parseFloat(v[1]) : 0;
+    const lite = /lite/.test(n) ? 1 : 0;
+    return { alias, preview, version, lite };
+  };
+  return [...new Set(names)]
+    .filter((n) => /^gemini-/.test(n) && /flash/.test(n) && !SKIP_MODEL.test(n))
+    .sort((a, b) => {
+      const x = score(a); const y = score(b);
+      return (y.alias - x.alias) || (x.preview - y.preview) || (y.version - x.version) || (y.lite - x.lite) || a.localeCompare(b);
+    });
+}
+
+/** 지금 목록에서 없어진 모델을 빼고, 쓸 수 있는 모델로 채운 새 목록 */
+export function repairModels(current, available) {
+  const have = new Set(available);
+  const keep = (Array.isArray(current) ? current : []).map(cleanModelName).filter((m) => m && have.has(m));
+  const extras = rankTextModels(available).filter((m) => !keep.includes(m));
+  return [...keep, ...extras].slice(0, Math.max(AUTO_MODEL_COUNT, keep.length));
+}
+
+async function availableModels({ apiKey, fetchImpl, signal }) {
+  const key = String(apiKey);
+  if (listCache.names && listCache.key === key && Date.now() - listCache.at < LIST_TTL_MS) return listCache.names;
+  const names = await listModels({ apiKey, fetchImpl, signal });
+  listCache = { key, at: Date.now(), names };
+  return names;
+}
+
+/** 다 실패했을 때 보여 줄 오류: 마지막이 '모델 없음'이면 그 앞의 다른 오류(한도·혼잡)가 더 쓸모 있음 */
+function bestError(errors) {
+  const last = errors[errors.length - 1];
+  if (!last || last.kind !== 'model') return last;
+  for (let i = errors.length - 1; i >= 0; i--) if (errors[i].kind !== 'model') return errors[i];
+  return last;
+}
+
+async function tryModels(list, { apiKey, prompt, fetchImpl, timeoutMs, signal }, errors) {
   for (const model of list) {
     try {
       const text = await callOnce({ model, apiKey, prompt, fetchImpl, timeoutMs, signal });
@@ -137,11 +221,45 @@ export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThi
     } catch (err) {
       const e = err instanceof AiError ? err : new AiError('unknown', String(err?.message || err));
       if (!e.model) e.model = model;
-      lastErr = e;
+      errors.push(e);
       if (!SWITCH_KINDS.has(e.kind)) throw e;
     }
   }
-  throw lastErr || new AiError('model', '시도할 모델이 없음');
+  return null;
+}
+
+/**
+ * 모델 목록 순서대로 시도. quota-minute/quota-day/busy/model 오류면 다음 모델.
+ * 없어진 모델(404)이 있으면 쓸 수 있는 모델 목록을 받아 목록을 고치고(onModels, onModelsRepaired),
+ * 아직 안 해 본 새 모델로 한 번 더 시도한다. autoModels=false 면 하지 않는다.
+ * 다 실패하면 가장 쓸모 있는 AiError 를 던짐.
+ * @returns {Promise<{ text: string, model: string, models?: string[] }>}
+ */
+export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, signal, autoModels = true, onModels } = {}) {
+  if (!apiKey || !String(apiKey).trim()) throw new AiError('key', 'API 키가 없음');
+  const list = (Array.isArray(models) && models.length ? models : DEFAULT_MODELS).map(cleanModelName).filter(Boolean);
+  if (typeof fetchImpl !== 'function') throw new AiError('network', 'fetch 를 쓸 수 없음');
+  const opts = { apiKey, prompt, fetchImpl, timeoutMs, signal };
+  const errors = [];
+  let result = await tryModels(list, opts, errors);
+  const missing = errors.some((e) => e.kind === 'model');
+  if (autoModels && missing && !signal?.aborted) {
+    let fixed = null;
+    try {
+      fixed = repairModels(list, await availableModels({ apiKey, fetchImpl, signal }));
+    } catch { /* 목록을 못 받으면 원래 오류를 보여 줌 */ }
+    if (fixed && fixed.length && fixed.join() !== list.join()) {
+      try { onModels?.(fixed); } catch { /* 넘어감 */ }
+      try { modelsListener?.(fixed); } catch { /* 넘어감 */ }
+      if (!result) {
+        const fresh = fixed.filter((m) => !list.includes(m));
+        result = await tryModels(fresh, opts, errors);
+      }
+      if (result) result.models = fixed;
+    }
+  }
+  if (result) return result;
+  throw bestError(errors) || new AiError('model', '시도할 모델이 없음');
 }
 
 function containsIdentity(text, studentId, studentName) {
