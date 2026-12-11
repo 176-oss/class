@@ -5,6 +5,7 @@ import * as store from '../store.js';
 import { AREAS, AREA_LABELS, DEFAULT_LIMITS, DEFAULT_MODELS, recordKey, newRecord, deriveStatus } from '../core/model.js';
 import { charsForBytes } from '../core/bytes.js';
 import { DEFAULT_FORBIDDEN } from '../core/forbidden.js';
+import { listModels, repairModels } from '../core/gemini.js';
 
 const FAKE_DRIVE_FLAG = 'sgb-v2-dev-fake-drive';
 const CATEGORIES = ['교외 수상', '어학시험', '사교육', '부모 정보', '기관·상표명', '논문·출판', '지식재산권', '교외 활동', '기타'];
@@ -210,7 +211,7 @@ function modelSection() {
     },
   });
   return section('set-model-title', 'AI 모델과 일괄 간격',
-    h('p', { class: 'small' }, '위에서부터 차례로 씁니다. 한도 초과나 혼잡이면 다음 모델로 넘어갑니다.'),
+    h('p', { class: 'small' }, '위에서부터 차례로 씁니다. 한도 초과나 혼잡이면 다음 모델로 넘어갑니다. 구글이 없앤 모델을 만나면 내 키로 쓸 수 있는 모델로 목록을 저절로 고칩니다.'),
     h('ol', { class: 'model-list' }, models.map((m, i) => h('li', { class: 'row-between model-item' },
       h('span', { class: 'num' }, `${i + 1}. ${m}`),
       h('span', { class: 'row' },
@@ -228,7 +229,27 @@ function modelSection() {
           setModels([...models, v], 'model-new');
         },
       }, icon('plus'), '추가하기'),
-      h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => { setModels([...DEFAULT_MODELS], 'model-new'); toast('모델 목록을 기본값으로 되돌렸습니다'); } }, icon('undo'), '기본값으로')),
+      h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => { setModels([...DEFAULT_MODELS], 'model-new'); toast('모델 목록을 기본값으로 되돌렸습니다'); } }, icon('undo'), '기본값으로'),
+      h('button', {
+        type: 'button', class: 'btn btn-secondary', id: 'model-find',
+        onclick: async (e) => {
+          const key = store.getApiKey();
+          if (!key) { toast('먼저 API 키를 넣어 주세요', { danger: true }); return; }
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try {
+            const fixed = repairModels(models, await listModels({ apiKey: key }));
+            if (!fixed.length) { toast('이 키로 쓸 수 있는 글쓰기 모델을 찾지 못했습니다', { danger: true }); return; }
+            const gone = models.filter((m) => !fixed.includes(m));
+            setModels(fixed, 'model-find');
+            toast(gone.length ? `없어진 모델 ${gone.join(', ')}을 빼고 목록을 고쳤습니다` : '지금 목록의 모델을 모두 쓸 수 있습니다');
+          } catch (err) {
+            toast(err?.userMessage || '모델 목록을 받지 못했습니다', { danger: true });
+          } finally {
+            btn.disabled = false;
+          }
+        },
+      }, icon('spark'), '쓸 수 있는 모델 찾기')),
     field('일괄 초안 간격 (초)', interval, '한 명을 만든 뒤 쉬는 시간입니다. 무료 키는 분당 요청 수가 적으니 5초 이상을 권합니다.'));
 }
 

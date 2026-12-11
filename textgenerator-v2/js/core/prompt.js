@@ -54,13 +54,46 @@ export function nameVariants(roster) {
   return [...set].sort((a, b) => b.length - a.length || a.localeCompare(b));
 }
 
-/** 메모 속 명단 이름, 5자리 숫자, 'n학년 n반 n번'을 '학생'으로 바꿈 */
+// 이름 뒤에 붙어도 이름으로 보는 말 (조사, 호칭). 이것 말고 한글이 바로 이어지면 다른 낱말로 본다
+const NAME_TAIL = '(?:이)?(?:에게서|한테서|에게|한테|께서|이랑|하고|처럼|보다|까지|부터|이가|이는|이를|이의|이도|이와|가|는|은|을|를|의|도|와|과|랑|만|씨|양|군|학생)?';
+
+/**
+ * 이름 하나를 찾는 정규식 원문.
+ * 3글자 이상 전체 이름은 어디서나 찾는다. 성을 뺀 이름이나 2글자 이름('지구', '하늘')은
+ * 흔한 낱말과 겹치므로 앞뒤에 다른 한글이 붙지 않을 때만(조사·호칭은 붙어도 됨) 찾는다.
+ * 예: 명단에 '김지구'가 있어도 '지구과학'은 그대로, '지구가 발표'의 '지구'는 가림.
+ */
+export function nameSource(name, fullNames = new Set()) {
+  const esc = escapeRegExp(name);
+  if (fullNames.has(name) && Array.from(name).length >= 3) return esc;
+  return `(?<![가-힣])${esc}(?=${NAME_TAIL}(?![가-힣]))`;
+}
+
+/** 명단의 전체 이름 (공백·'(예시)' 뺀 것) */
+export function fullNameSet(roster) {
+  const set = new Set();
+  for (const s of Array.isArray(roster) ? roster : []) {
+    const name = String(s?.name ?? '').replace(/\s+/g, '').replace(/^\(예시\)/, '');
+    if (name) set.add(name);
+  }
+  return set;
+}
+
+// 학번 꼴 5자리: 학년 1~6, 반 01~29, 번호 01~50 ('15000원', '12000' 같은 숫자는 그대로 둠)
+export const STUDENT_ID_SOURCE = '(?<!\\d)[1-6](?:0[1-9]|[12]\\d)(?:0[1-9]|[1-4]\\d|50)(?!\\d)';
+
+/** 메모 속 명단 이름, 학번, 'n학년 n반 n번'을 '학생'으로 바꿈 */
 export function scrubMemo(memo, roster) {
   let out = String(memo ?? '');
+  const full = fullNameSet(roster);
   for (const name of nameVariants(roster)) {
-    out = out.replace(new RegExp(escapeRegExp(name), 'g'), '학생');
+    out = out.replace(new RegExp(nameSource(name, full), 'g'), '학생');
   }
-  out = out.replace(/(?<!\d)\d{5}(?!\d)/g, '학생');
+  for (const s of Array.isArray(roster) ? roster : []) {
+    const id = String(s?.studentId ?? '').trim();
+    if (/^\d{5}$/.test(id)) out = out.replace(new RegExp(`(?<!\\d)${id}(?!\\d)`, 'g'), '학생');
+  }
+  out = out.replace(new RegExp(STUDENT_ID_SOURCE, 'g'), '학생');
   out = out.replace(/(?:[1-6]\s*학년\s*)?\d{1,2}\s*반\s*\d{1,2}\s*번/g, '학생'); // 'n학년 n반 n번'도 학생을 알아볼 수 있음
   return out;
 }

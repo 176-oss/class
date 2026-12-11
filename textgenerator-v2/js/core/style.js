@@ -1,7 +1,7 @@
 // 내 스타일 참고자료: 예시 가리기, 고르기, 겹침 찾기, 스타일 데이터 고치기. 순수 모듈 (contract 16절).
 // 예시는 실제 학생 글일 수 있으므로 넣을 때와 AI로 보내기 직전에 이름·학번·반 번호를 'OO'으로 가린다.
 
-import { nameVariants } from './prompt.js';
+import { nameVariants, nameSource, fullNameSet, STUDENT_ID_SOURCE } from './prompt.js';
 import { AiError } from './ai-error.js';
 import { byteLength } from './bytes.js';
 
@@ -37,11 +37,13 @@ export function exampleLimit(key, limits = {}) {
  */
 export function maskExample(text, names = []) {
   const src = String(text ?? '');
-  const variants = nameVariants((Array.isArray(names) ? names : []).map((name) => ({ name })));
+  const people = (Array.isArray(names) ? names : []).map((name) => ({ name }));
+  const variants = nameVariants(people);
+  const full = fullNameSet(people);
   const parts = [
     '(?:[1-6]\\s*학년\\s*)?\\d{1,2}\\s*반\\s*\\d{1,2}\\s*번',
-    ...variants.map(escapeRegExp), // 긴 이름부터 (nameVariants가 정렬)
-    '(?<!\\d)\\d{5}(?!\\d)',
+    ...variants.map((v) => nameSource(v, full)), // 긴 이름부터 (nameVariants가 정렬)
+    STUDENT_ID_SOURCE,
   ];
   const replaced = [];
   const out = src.replace(new RegExp(parts.join('|'), 'g'), (m, offset) => {

@@ -253,3 +253,21 @@ test('buildPrompt: 메모가 없어도 드러낼 모습만으로 초안을 쓰�
   // 메모도 드러낼 모습도 없으면 지금처럼 내용 부족
   assert.ok(buildPrompt({ area: 'behavior', memo: '', limit: 900, count: 1 }).system.includes(INSUFFICIENT_TEXT));
 });
+
+test('scrubMemo: 성 뺀 이름이 흔한 낱말이어도 다른 낱말 속은 그대로, 조사가 붙은 이름은 가림', () => {
+  const r = [{ studentId: '30510', name: '김지구' }, { studentId: '30511', name: '박하늘' }];
+  const out = scrubMemo('지구과학 시간에 지구가 하늘색 실험을 이끎. 하늘이랑 협력. 김지구 발표. 지구의 자전 설명.', r);
+  assert.ok(out.includes('지구과학'), out);
+  assert.ok(out.includes('하늘색'), out);
+  assert.ok(out.includes('학생가 하늘색') || out.includes('학생 하늘색') || out.startsWith('지구과학 시간에 학생'), out);
+  assert.ok(!out.includes('김지구'), out);
+  assert.ok(!/(^|[^가-힣])하늘이랑/.test(out), out);
+});
+
+test('scrubMemo: 학번 꼴이 아닌 5자리 숫자(금액 등)는 그대로, 명단 학번은 가림', () => {
+  const out = scrubMemo('15000원 예산, 12000명 조사. 30503 자료. 29999번 문항', [{ studentId: '29999', name: '최별' }]);
+  assert.ok(out.includes('15000원'), out);
+  assert.ok(out.includes('12000명'), out);
+  assert.ok(!out.includes('30503'), out);
+  assert.ok(!out.includes('29999'), out);
+});

@@ -15,6 +15,7 @@ import { neisView } from './views/neis.js';
 import { backupView } from './views/backup.js';
 import { settingsView } from './views/settings.js';
 import { startExtensionWatch } from './ext-version.js';
+import { onModelsRepaired } from './core/gemini.js';
 
 const ROUTES = [
   { name: 'roster', label: '명단', icon: 'users', view: rosterView },
@@ -401,6 +402,13 @@ async function start() {
 
   startBridge();
   startExtensionWatch(); // 학교 PC에 생기부 확장이 있고 새 버전이 나왔으면 알림
+  // 구글이 내린 모델(404)을 만나면 gemini.js 가 쓸 수 있는 모델로 목록을 고친다. 그 목록을 설정에 저장
+  onModelsRepaired((models) => {
+    const cur = store.state.settings?.models || [];
+    if (cur.join() === models.join()) return;
+    store.updateSettings({ models });
+    toast(`없어진 AI 모델을 빼고 쓸 수 있는 모델로 바꿨습니다: ${models.join(', ')}`);
+  });
   onDoneList(handleDoneList);
   requestDone();
 
