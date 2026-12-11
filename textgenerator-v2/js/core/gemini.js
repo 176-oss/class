@@ -11,9 +11,10 @@ import { DEFAULT_MODELS, DEFAULT_LIMITS } from './model.js';
 export { AiError, AI_USER_MESSAGES } from './ai-error.js';
 
 export const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-export const DEFAULT_TIMEOUT_MS = 35000;
+// 부하 시험(2026-12)에서 한 명씩 보낼 때 가장 느린 답이 43초였다. 넉넉히 60초 기다리고, 넘으면 다음 모델로
+export const DEFAULT_TIMEOUT_MS = 60000;
 
-const SWITCH_KINDS = new Set(['quota-minute', 'quota-day', 'busy', 'model']);
+const SWITCH_KINDS = new Set(['quota-minute', 'quota-day', 'busy', 'model', 'timeout']);
 const BLOCK_REASONS = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION', 'OTHER']);
 
 function cleanModelName(model) {
@@ -126,7 +127,10 @@ async function callOnce({ model, apiKey, prompt, fetchImpl, timeoutMs, signal })
 
 const LIST_TTL_MS = 10 * 60 * 1000;
 const AUTO_MODEL_COUNT = 3;
-const SKIP_MODEL = /(tts|image|live|audio|embedding|thinking|computer|native|robotics|-exp|learnlm|aqa)/i;
+// 글을 쓰지 않는 모델 (음성, 그림, 실시간, 임베딩, 화면 조작 등)
+const SKIP_MODEL = /(tts|image|imagen|veo|live|audio|embedding|computer|native|robotics|learnlm|aqa)/i;
+/** 최신순 자동에서 한 번에 차례로 시도할 모델 수 */
+export const AUTO_TRY = 6;
 let listCache = { key: '', at: 0, names: null };
 let modelsListener = null;
 
@@ -171,22 +175,33 @@ export async function listModels({ apiKey, fetchImpl = globalThis.fetch, timeout
   return names;
 }
 
-/** 글쓰기에 맞는 flash 계열만 골라 좋은 순서로: -latest 별칭, 정식판, 높은 버전, lite 먼저 */
+/** 모델 이름의 버전 숫자 (gemini-4-hydrogen -> 4, gemini-3.1-flash-lite -> 3.1, gemini-flash-latest -> 0) */
+export function modelVersion(name) {
+  const v = String(name ?? '').match(/^gemini-(\d+(?:\.\d+)?)/);
+  return v ? parseFloat(v[1]) : 0;
+}
+
+// 같은 버전 안의 순서: lite(빠르고 무료 한도가 큼) -> flash -> 이름 모를 새 모델 -> pro(느림)
+const tierOf = (n) => (/lite/.test(n) ? 0 : /flash/.test(n) ? 1 : /pro/.test(n) ? 3 : 2);
+const unstable = (n) => (/(preview|-exp|experimental)/.test(n) ? 1 : 0);
+
+/**
+ * 글쓰기에 쓸 수 있는 Gemini 모델을 최신순으로.
+ * 높은 버전 먼저, 같은 버전이면 정식판 먼저, 그다음 lite -> flash -> 새 이름 -> pro.
+ * 버전이 없는 -latest 별칭은 맨 뒤 (최신 모델이 모두 막혔을 때 이어 쓰는 용도).
+ */
 export function rankTextModels(names) {
-  const score = (n) => {
-    const alias = /-latest$/.test(n) ? 1 : 0;
-    const preview = /preview/.test(n) ? 1 : 0;
-    const v = n.match(/^gemini-(\d+(?:\.\d+)?)/);
-    const version = v ? parseFloat(v[1]) : 0;
-    const lite = /lite/.test(n) ? 1 : 0;
-    return { alias, preview, version, lite };
-  };
   return [...new Set(names)]
-    .filter((n) => /^gemini-/.test(n) && /flash/.test(n) && !SKIP_MODEL.test(n))
-    .sort((a, b) => {
-      const x = score(a); const y = score(b);
-      return (y.alias - x.alias) || (x.preview - y.preview) || (y.version - x.version) || (y.lite - x.lite) || a.localeCompare(b);
-    });
+    .filter((n) => /^gemini-/.test(n) && !SKIP_MODEL.test(n))
+    .sort((a, b) => (modelVersion(b) - modelVersion(a))
+      || (unstable(a) - unstable(b))
+      || (tierOf(a) - tierOf(b))
+      || b.localeCompare(a));
+}
+
+/** 최신순 자동 목록: 내 키로 쓸 수 있는 모델을 받아 앞에서 AUTO_TRY 개 */
+export async function latestModels({ apiKey, fetchImpl = globalThis.fetch, signal } = {}) {
+  return rankTextModels(await availableModels({ apiKey, fetchImpl, signal })).slice(0, AUTO_TRY);
 }
 
 /** 지금 목록에서 없어진 모델을 빼고, 쓸 수 있는 모델로 채운 새 목록 */
@@ -229,16 +244,23 @@ async function tryModels(list, { apiKey, prompt, fetchImpl, timeoutMs, signal },
 }
 
 /**
- * 모델 목록 순서대로 시도. quota-minute/quota-day/busy/model 오류면 다음 모델.
+ * 모델 목록 순서대로 시도. quota-minute/quota-day/busy/model/timeout 오류면 다음 모델.
+ * latest=true 면 설정 목록 대신 내 키로 쓸 수 있는 모델을 최신순으로(latestModels) 쓴다.
  * 없어진 모델(404)이 있으면 쓸 수 있는 모델 목록을 받아 목록을 고치고(onModels, onModelsRepaired),
  * 아직 안 해 본 새 모델로 한 번 더 시도한다. autoModels=false 면 하지 않는다.
  * 다 실패하면 가장 쓸모 있는 AiError 를 던짐.
  * @returns {Promise<{ text: string, model: string, models?: string[] }>}
  */
-export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, signal, autoModels = true, onModels } = {}) {
+export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, signal, autoModels = true, onModels, latest = false } = {}) {
   if (!apiKey || !String(apiKey).trim()) throw new AiError('key', 'API 키가 없음');
-  const list = (Array.isArray(models) && models.length ? models : DEFAULT_MODELS).map(cleanModelName).filter(Boolean);
+  let list = (Array.isArray(models) && models.length ? models : DEFAULT_MODELS).map(cleanModelName).filter(Boolean);
   if (typeof fetchImpl !== 'function') throw new AiError('network', 'fetch 를 쓸 수 없음');
+  // 최신순 자동: 설정 목록 대신 내 키로 쓸 수 있는 최신 모델부터. 목록을 못 받으면 설정 목록으로
+  if (latest) {
+    let auto = [];
+    try { auto = await latestModels({ apiKey, fetchImpl, signal }); } catch { /* 설정 목록으로 */ }
+    if (auto.length) { list = auto; autoModels = false; }
+  }
   const opts = { apiKey, prompt, fetchImpl, timeoutMs, signal };
   const errors = [];
   let result = await tryModels(list, opts, errors);
@@ -346,6 +368,7 @@ function send(prompt, { settings, apiKey, fake, fetchImpl, timeoutMs, signal, fa
     ? fakeGenerate(prompt, { delayMs: fakeDelayMs ?? 300, signal })
     : callGemini({
       models: settings?.models,
+      latest: settings?.modelsAuto !== false,
       apiKey,
       prompt,
       fetchImpl: fetchImpl ?? globalThis.fetch,
@@ -414,6 +437,6 @@ export async function aiCheck({ record, text, studentName = '', roster = [], set
     throw new AiError('privacy', '요청에 학번이나 이름이 남아 있어 보내지 않음');
   }
   const useFake = fake ?? Boolean(settings?.devFakeAI);
-  const raw = useFake ? fakeCheck(sent) : (await callGemini({ models: settings?.models, apiKey, prompt, fetchImpl: fetchImpl ?? globalThis.fetch, timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS, signal })).text;
+  const raw = useFake ? fakeCheck(sent) : (await callGemini({ models: settings?.models, latest: settings?.modelsAuto !== false, apiKey, prompt, fetchImpl: fetchImpl ?? globalThis.fetch, timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS, signal })).text;
   return toCheckIssues(parseCheckResponse(raw, sent), text);
 }

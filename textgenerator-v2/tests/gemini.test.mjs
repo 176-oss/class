@@ -64,7 +64,7 @@ test('generateDrafts: 요청 본문에 명단 30명의 이름과 학번이 하�
     achievement: `${ROSTER[3].name} 참고: 물질의 규칙성 이해`,
   };
   const fetchImpl = fakeFetch(() => res(200, okBody(['이 학생은 실험 계획을 세움.', '결과를 비교하여 정리함.', '그래프 그리기를 도움.'])));
-  const settings = defaultSettings();
+  const settings = { ...defaultSettings(), modelsAuto: false }; // 모델 목록 요청 없이 본문만 본다
   const out = await generateDrafts({
     record, studentName: me.name, roster: ROSTER, settings, apiKey: KEY, count: 3, fetchImpl,
   });
@@ -212,12 +212,47 @@ const listBody = (names) => JSON.stringify({
   models: names.map((n) => ({ name: `models/${n}`, supportedGenerationMethods: n.includes('embedding') ? ['embedContent'] : ['generateContent'] })),
 });
 
-test('rankTextModels: flash 글쓰기 모델만, -latest 별칭과 정식판과 높은 버전 먼저', () => {
+test('rankTextModels: 글쓰기 모델을 최신순으로, 같은 버전은 정식판 -> lite -> flash -> 새 이름 -> pro, 별칭은 맨 뒤', () => {
   const out = rankTextModels([
     'gemini-2.5-flash', 'gemini-3.5-flash-preview-11-2026', 'gemini-3.5-flash', 'gemini-3.5-flash-lite',
     'gemini-2.5-flash-preview-tts', 'gemini-3.5-pro', 'gemini-flash-latest', 'gemini-2.5-flash-image', 'gemma-3-27b-it',
+    'gemini-4-hydrogen', 'gemini-4-pro-preview', 'gemini-embedding-001', 'gemini-2.5-computer-use-preview',
   ]);
-  assert.deepEqual(out, ['gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-preview-11-2026']);
+  assert.deepEqual(out, [
+    'gemini-4-hydrogen', 'gemini-4-pro-preview',
+    'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.5-pro', 'gemini-3.5-flash-preview-11-2026',
+    'gemini-2.5-flash', 'gemini-flash-latest',
+  ]);
+});
+
+test('callGemini latest: 설정 목록 대신 내 키로 쓸 수 있는 최신 모델부터, 목록 요청에는 본문이 없음', async () => {
+  clearModelListCache();
+  const fetchImpl = fakeFetch((url, init) => {
+    if (init.method === 'GET') return res(200, listBody(['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
+    if (url.includes('/gemini-4-hydrogen:')) return res(429, 'GenerateRequestsPerMinute');
+    return res(200, okBody(['답임.']));
+  });
+  const out = await callGemini({ models: ['old'], latest: true, apiKey: KEY, prompt: PROMPT, fetchImpl });
+  assert.equal(out.model, 'gemini-3.1-flash-lite');
+  assert.equal(fetchImpl.calls[0].init.method, 'GET');
+  assert.equal(fetchImpl.calls[0].init.body, undefined);
+  assert.ok(fetchImpl.calls[1].url.includes('/gemini-4-hydrogen:'));
+  assert.ok(!fetchImpl.calls.some((c) => c.url.includes('/old:')));
+});
+
+test('callGemini latest: 목록을 못 받으면 설정 목록으로', async () => {
+  clearModelListCache();
+  const fetchImpl = fakeFetch((url, init) => (init.method === 'GET' ? res(500, 'boom') : res(200, okBody(['답임.']))));
+  const out = await callGemini({ models: ['m1'], latest: true, apiKey: KEY, prompt: PROMPT, fetchImpl });
+  assert.equal(out.model, 'm1');
+});
+
+test('callGemini: 시간초과면 다음 모델로', async () => {
+  const fetchImpl = fakeFetch((url, init) => (url.includes('/m1:')
+    ? new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+    : res(200, okBody(['둘째 답임.']))));
+  const out = await callGemini({ models: ['m1', 'm2'], apiKey: KEY, prompt: PROMPT, fetchImpl, timeoutMs: 20 });
+  assert.equal(out.model, 'm2');
 });
 
 test('repairModels: 없어진 모델을 빼고 쓸 수 있는 모델로 채움, 순서 유지', () => {

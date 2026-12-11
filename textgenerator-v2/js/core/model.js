@@ -78,6 +78,7 @@ export function defaultSettings(now = new Date()) {
     semester,
     limits: { ...DEFAULT_LIMITS.high },
     forbidden: copyForbidden(),
+    modelsAuto: true, // 내 키로 쓸 수 있는 Gemini 모델을 최신순으로 자동 사용 (끄면 아래 models 목록)
     models: [...DEFAULT_MODELS],
     batchIntervalSec: 5,
     keyStorage: 'local',

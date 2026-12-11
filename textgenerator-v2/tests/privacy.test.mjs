@@ -12,7 +12,7 @@ const roster = [
   { studentId: '30502', name: '이도윤' },
   { studentId: '30503', name: '남궁민수' },
 ];
-const settings = { models: ['m1'], limits: { autonomy: 1500 } };
+const settings = { models: ['m1'], modelsAuto: false, limits: { autonomy: 1500 } };
 const FORBIDDEN = ['박하늘', '하늘', '이도윤', '도윤', '남궁민수', '민수', '30501', '30502', '30503', '3학년 5반 2번', KEY];
 
 function capture(reply) {
