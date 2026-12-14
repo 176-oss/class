@@ -141,6 +141,21 @@ const AREA_GUIDE = {
     '교과학습발달상황의 세부능력 및 특기사항. 해당 과목 수업 시간에 보인 학습 과정을 씀. 성취기준과 관련된 이해, 탐구, 표현, 협업 모습을 구체적으로 쓰고, 수업 밖 개인 활동이나 교외 활동은 쓰지 않음.',
 };
 
+/**
+ * 학생마다 돌아가며 주는 관점 (같은 재료를 받은 학생끼리 글이 겹치지 않게).
+ * 강조점일 뿐이라 관점에 맞는 사실을 지어내지 않는다.
+ */
+export const ANGLES = [
+  '협력과 소통',
+  '주도성과 적극적인 참여',
+  '과정 속 노력과 끈기',
+  '성찰과 달라진 점',
+  '맡은 일에 대한 책임감',
+  '배려와 공동체 의식',
+];
+/** i 번째 학생(0부터)에게 줄 관점 */
+export const angleFor = (i) => ANGLES[((Number(i) || 0) % ANGLES.length + ANGLES.length) % ANGLES.length];
+
 const EMPHASIS = [
   '활동의 과정과 구체적인 행동',
   '태도와 변화, 성장한 점',
@@ -160,7 +175,7 @@ function systemText({ style = false, refine = false, reached = false, traitsOnly
     reached
       ? '1. 메모에 적힌 사실과 [도달한 성취기준]만 씀. 둘 다에 없는 활동, 숫자, 책 제목, 대회명, 작품명, 기관명, 결과를 새로 만들지 않음.'
       : '1. 메모에 적힌 사실만 씀. 메모에 없는 활동, 숫자, 책 제목, 대회명, 작품명, 기관명, 결과를 새로 만들지 않음.',
-    '2. 메모 속 사실을 관찰자 시점에서 구체적으로 풀어 씀. 근거 없는 칭찬과 막연한 꾸밈말은 줄임. 메모나 특징에 부정적인 내용(예: 산만함, 지각, 다툼, 소극적)이 있으면 단점을 그대로 적지 않고, 그 점을 고쳐 나가려는 노력과 긍정적인 행동 변화로 씀. 메모에 나아진 모습이 없으면 지어내지 말고 \'~하려고 노력하는 모습을 보임\'처럼 노력과 성장 가능성으로 씀.',
+    '2. 메모 속 사실을 관찰자 시점에서 구체적으로 풀어 씀. 메모와 행사 활동의 문장을 그대로 옮겨 적지 않고, 사실(무엇을 했는지)은 바꾸지 않은 채 새 표현과 문장 짜임으로 다시 씀. 모든 문장은 메모, 행사 활동, 성취기준 가운데 어디에 근거하는지 짚을 수 있어야 하고, 근거 없는 문장은 쓰지 않음. 근거 없는 칭찬과 막연한 꾸밈말은 줄임. 메모나 특징에 부정적인 내용(예: 산만함, 지각, 다툼, 소극적)이 있으면 단점을 그대로 적지 않고, 그 점을 고쳐 나가려는 노력과 긍정적인 행동 변화로 씀. 메모에 나아진 모습이 없으면 지어내지 말고 \'~하려고 노력하는 모습을 보임\'처럼 노력과 성장 가능성으로 씀.',
     '3. 모든 문장은 명사형으로 끝냄 (예: ~함, ~임, ~보임, ~드러남). ~했다, ~합니다 형태는 쓰지 않음.',
     '4. 학생을 부르는 말(이 학생은, 학생은, 위 학생은 등), 이름, 학번, 성별을 쓰지 않고 주어 없이 씀.',
     '5. 학교생활기록부 기재요령에서 쓰지 못하게 한 내용은 메모에 있어도 쓰지 않음: 교외 수상과 교외 대회, 공인 어학 시험과 점수, 올림피아드, 논문과 소논문, 도서 출간, 특허 등 지식재산권, 해외 활동과 어학연수, 부모나 친척의 직업과 사회경제적 지위, 특정 대학명·기관명·상호명·강사명, 학원·과외 등 사교육, 장학금, 모의고사 성적과 석차·등급, 수상 실적.',
@@ -186,7 +201,7 @@ export const EVENT_NOTE_SEP = ' — 이 행사에서 한 활동: ';
  * 프롬프트 만들기. memo 는 scrubMemo 를 거친 것만 넣는다.
  * @returns {{ system: string, user: string }}
  */
-export function buildPrompt({ area, subject, achievement, achievementReached = false, events = [], request = '', memo, traits, length, targetBytes, limit, count, style = null } = {}) {
+export function buildPrompt({ area, subject, achievement, achievementReached = false, events = [], request = '', memo, traits, length, targetBytes, limit, count, style = null, angle = '' } = {}) {
   const n = Math.max(1, Math.min(MAX_DRAFTS, Number(count) || 1));
   const cleanMemo = stripMemoMarks(memo);
   const ach = area === 'subject' ? String(achievement ?? '').trim() : '';
@@ -223,7 +238,7 @@ export function buildPrompt({ area, subject, achievement, achievementReached = f
     lines.push('[행사]');
     lines.push(...evList.map((e) => (e.note ? `${e.label}${EVENT_NOTE_SEP}${e.note}` : e.label)));
     lines.push(`행사마다 그 행사를 쓰는 첫 문장을 위 행사 표기 그대로 시작함 (예: ${evList[0].label}에서 ~함). 행사 이름, 날짜, 괄호 모양을 바꾸지 않음.${evList.length > 1 ? ' 행사는 위 순서대로 씀.' : ''} 메모에서 행사와 이어지는 내용만 그 행사 뒤에 씀.`);
-    if (evList.some((e) => e.note)) lines.push("행사 옆 '이 행사에서 한 활동'은 그 행사에서 한 일임. 그 행사 문장에서 이 내용을 살려 쓰고, 다른 행사의 문장에 섞지 않음. 적힌 것보다 부풀리거나 없는 활동을 지어내지 않음.");
+    if (evList.some((e) => e.note)) lines.push("행사 옆 '이 행사에서 한 활동'은 그 행사에서 한 일을 적은 사실 재료임. 그 행사 문장에서 이 사실을 살려 쓰되, 적힌 문장을 그대로 옮기지 않고 새 표현으로 풀어 씀. 여러 학생이 같은 활동 글을 받으므로 그대로 옮기면 학생끼리 글이 같아짐. 다른 행사의 문장에 섞지 않고, 적힌 것보다 부풀리거나 없는 활동을 지어내지 않음.");
   }
   const req = String(request ?? '').trim();
   if (req) {
@@ -236,6 +251,11 @@ export function buildPrompt({ area, subject, achievement, achievementReached = f
     lines.push(traitsOnly
       ? '메모가 거의 없으니 드러낼 모습을 담백하게 2~3문장으로 씀. 과장하거나 꾸미지 않음. 구체적인 활동이나 사건은 지어내지 않음.'
       : '드러낼 모습은 메모 속 사실로 뒷받침될 때 반영하고, 메모와 이어서 드러냄.');
+  }
+  const ang = String(angle ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (ang) {
+    lines.push(`[이 학생의 관점] ${ang}`);
+    lines.push('같은 행사와 특징을 받은 다른 학생과 글이 겹치지 않도록, 이 관점을 중심으로 강조점, 첫 문장, 문장 순서를 정함. 관점은 강조점일 뿐임: 이 관점에 맞추려고 메모에 없는 행동, 역할, 결과를 지어내지 않고, 관점과 이어지는 사실이 메모에 없으면 억지로 넣지 않고 있는 사실을 담백하게 씀.');
   }
   lines.push(...styleLines(style)); // 문체 블록은 언제나 [교사 메모] 앞
   if (!traitsOnly && memoChars >= 30) lines.push('메모에 적힌 사실을 빠뜨리지 말고 하나하나 살려, 각 사실마다 활동 과정과 그때 보인 태도, 달라진 점이 드러나게 공들여 씀.');
