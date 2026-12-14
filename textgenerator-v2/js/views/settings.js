@@ -5,7 +5,7 @@ import * as store from '../store.js';
 import { AREAS, AREA_LABELS, DEFAULT_LIMITS, DEFAULT_MODELS, recordKey, newRecord, deriveStatus } from '../core/model.js';
 import { charsForBytes } from '../core/bytes.js';
 import { DEFAULT_FORBIDDEN } from '../core/forbidden.js';
-import { listModels, repairModels, latestModels } from '../core/gemini.js';
+import { latestModels, probeModels, modelChoices, defaultPick, paidModels } from '../core/gemini.js';
 
 const FAKE_DRIVE_FLAG = 'sgb-v2-dev-fake-drive';
 const CATEGORIES = ['교외 수상', '어학시험', '사교육', '부모 정보', '기관·상표명', '논문·출판', '지식재산권', '교외 활동', '기타'];
@@ -61,6 +61,7 @@ function keySection() {
           toast(keyOnDrive() ? 'API 키를 저장했습니다. 구글 드라이브의 키도 바꿉니다' : 'API 키를 저장했습니다');
           render();
           focusEl(root.querySelector('#set-key-title'));
+          runModelCheck(); // 새 키로 쓸 수 있는 모델을 바로 확인
         },
       }, icon('key'), '키 저장하기'),
       h('button', {
@@ -197,10 +198,47 @@ function limitSection() {
 }
 
 // ---------- 모델, 간격 ----------
+// 내 키로 쓸 수 있는 모델 확인: 키를 저장하면 저절로 한 번, [다시 확인]으로 다시. 결과는 설정에 남겨 매번 요청하지 않는다
+let modelChecking = false;
+let modelCheckError = '';
+const MODEL_STATUS = {
+  ok: ['쓸 수 있음', 'badge-done'],
+  paid: ['무료 키로는 못 씀 (결제 필요)', 'badge-danger'],
+  limited: ['오늘 한도를 다 씀', 'badge-draft'],
+  busy: ['혼잡해서 확인 못 함', 'badge-draft'],
+  error: ['확인 못 함', 'badge-empty'],
+  unknown: ['확인 안 함', 'badge-empty'],
+};
+const statusBadge = (s) => { const [t, c] = MODEL_STATUS[s] || MODEL_STATUS.unknown; return h('span', { class: ['badge', c] }, t); };
+
+async function runModelCheck() {
+  const key = store.getApiKey();
+  if (!key) { toast('먼저 API 키를 넣어 주세요', { danger: true }); return; }
+  if (modelChecking) return;
+  modelChecking = true; modelCheckError = '';
+  render();
+  try {
+    const first = !S().modelCheck;
+    const r = await probeModels({ apiKey: key });
+    const pick = defaultPick(r.results);
+    const patch = { modelCheck: r };
+    if (first && pick.length) patch.models = pick; // 처음 확인하면 쓸 수 있는 모델로 목록을 채움
+    store.updateSettings(patch);
+    const n = (s) => r.results.filter((x) => x.status === s).length;
+    toast(`모델 확인: 쓸 수 있음 ${n('ok') + n('limited') + n('busy')}개${n('paid') ? `, 결제 필요 ${n('paid')}개` : ''}`);
+  } catch (err) {
+    modelCheckError = err?.kind === 'key' ? 'API 키가 맞지 않습니다. 키를 다시 확인해 주세요.' : (err?.userMessage || '모델을 확인하지 못했습니다. 잠시 뒤 [다시 확인]을 눌러 주세요.');
+  } finally {
+    modelChecking = false;
+    render();
+  }
+}
+
 function modelSection() {
   const models = S().models || [];
+  const check = S().modelCheck;
+  const auto = S().modelsAuto !== false;
   const setModels = (list, focusId) => { store.updateSettings({ models: list }); render(); if (focusId) document.getElementById(focusId)?.focus(); };
-  const input = h('input', { class: 'input', type: 'text', id: 'model-new', autocomplete: 'off', spellcheck: 'false', placeholder: '예: gemini-2.5-flash' });
   const conc = h('input', {
     class: 'input', type: 'number', id: 'set-concurrency', min: '1', max: '40', value: String(S().batchConcurrency ?? 30),
     onchange: (e) => {
@@ -219,51 +257,74 @@ function modelSection() {
       store.updateSettings({ batchIntervalSec: v });
     },
   });
-  const auto = S().modelsAuto !== false;
-  const autoBox = h('input', {
-    type: 'checkbox', id: 'set-models-auto', checked: auto,
-    onchange: (e) => {
-      store.updateSettings({ modelsAuto: e.target.checked });
-      toast(e.target.checked ? '최신 Gemini 모델부터 자동으로 씁니다' : '아래 모델 목록 순서대로 씁니다');
+
+  // 1. 확인 상태
+  const results = check?.results || [];
+  const count = (s) => results.filter((x) => x.status === s).length;
+  const checkLine = modelChecking ? '내 키로 쓸 수 있는 모델을 확인하는 중입니다… (모델마다 아주 짧은 시험 요청 한 번, 몇 초 걸립니다)'
+    : check ? `${new Date(check.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}에 확인: 쓸 수 있음 ${count('ok') + count('limited') + count('busy')}개${count('paid') ? `, 무료 키로는 못 씀 ${count('paid')}개` : ''}`
+      : store.getApiKey() ? '아직 확인하지 않았습니다. [모델 확인]을 누르면 내 키로 쓸 수 있는 모델을 보여 줍니다.' : 'API 키를 저장하면 내 키로 쓸 수 있는 모델을 저절로 확인합니다.';
+  const checkBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'model-check-btn', disabled: modelChecking || !store.getApiKey(), onclick: runModelCheck },
+    icon('spark'), modelChecking ? '확인 중' : (check ? '다시 확인' : '모델 확인'));
+
+  // 2. 쓰는 방식
+  const modeSeg = seg({
+    labelledby: 'model-mode-label',
+    options: [['auto', '최신 모델 자동 (권장)'], ['pick', '내가 고른 모델만']],
+    value: auto ? 'auto' : 'pick',
+    onChange: (v) => {
+      store.updateSettings({ modelsAuto: v === 'auto' });
+      toast(v === 'auto' ? '최신 Gemini 모델부터 자동으로 씁니다' : '아래에서 고른 모델만 위에서부터 씁니다');
       render();
-      document.getElementById('set-models-auto')?.focus();
     },
   });
+
+  // 자동: 지금 쓰는 순서 보기 (결제 필요 모델은 건너뜀)
   const order = h('ol', { class: 'small model-order', id: 'model-order', 'aria-live': 'polite' });
   const showOrder = h('button', {
-    type: 'button', class: 'btn btn-secondary', id: 'model-order-btn',
+    type: 'button', class: 'btn btn-ghost btn-sm', id: 'model-order-btn',
     onclick: async (e) => {
       const key = store.getApiKey();
       if (!key) { toast('먼저 API 키를 넣어 주세요', { danger: true }); return; }
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
-        const list = await latestModels({ apiKey: key });
-        clear(order, list.length ? list.map((m) => h('li', { class: 'num' }, m)) : h('li', {}, '쓸 수 있는 글쓰기 모델을 찾지 못했습니다. 아래 목록을 씁니다.'));
+        const list = await latestModels({ apiKey: key, skip: paidModels(S().modelCheck) });
+        clear(order, list.length ? list.map((m) => h('li', { class: 'num' }, m)) : h('li', {}, '쓸 수 있는 글쓰기 모델을 찾지 못했습니다. 고른 모델 목록을 씁니다.'));
       } catch (err) {
         toast(err?.userMessage || '모델 목록을 받지 못했습니다', { danger: true });
       } finally {
         btn.disabled = false;
       }
     },
-  }, icon('spark'), '지금 쓰는 순서 보기');
-  return section('set-model-title', 'AI 모델과 일괄 간격',
-    h('label', { class: 'row check-row', for: 'set-models-auto' }, autoBox, h('span', {}, '최신 Gemini 모델부터 자동으로 쓰기 (권장)')),
-    h('p', { class: 'hint' }, `켜면 내 키로 쓸 수 있는 Gemini 모델을 받아 가장 새 버전부터 차례로 씁니다 (한 번에 6개까지, 같은 버전은 정식판, lite, flash, pro 순). 새 모델이 나오면 저절로 따라가고, 한도 초과, 혼잡, 60초 안에 답이 없으면 다음 모델로 넘어갑니다. 목록을 받지 못하면 아래 목록을 씁니다.`),
-    auto ? h('div', { class: 'stack gap-1' }, h('div', { class: 'row' }, showOrder), order) : null,
-    h('p', { class: 'small' }, auto
-      ? '자동 목록을 받지 못할 때 쓰는 모델 (위에서부터 차례로):'
-      : '위에서부터 차례로 씁니다. 한도 초과, 혼잡, 시간초과면 다음 모델로 넘어갑니다. 구글이 없앤 모델을 만나면 내 키로 쓸 수 있는 모델로 목록을 저절로 고칩니다.'),
-    h('ol', { class: 'model-list' }, models.map((m, i) => h('li', { class: 'row-between model-item' },
-      h('span', { class: 'num' }, `${i + 1}. ${m}`),
-      h('span', { class: 'row' },
-        h('button', { type: 'button', class: 'icon-btn', id: `model-up-${i}`, disabled: i === 0, 'aria-label': `${m} 위로`, onclick: () => { const l = [...models]; [l[i - 1], l[i]] = [l[i], l[i - 1]]; setModels(l, `model-up-${i - 1}`); } }, icon('up')),
-        h('button', { type: 'button', class: 'icon-btn', id: `model-down-${i}`, disabled: i === models.length - 1, 'aria-label': `${m} 아래로`, onclick: () => { const l = [...models]; [l[i + 1], l[i]] = [l[i], l[i + 1]]; setModels(l, `model-down-${i + 1}`); } }, icon('down')),
-        h('button', { type: 'button', class: 'icon-btn', disabled: models.length <= 1, 'aria-label': `${m} 지우기`, onclick: () => { setModels(models.filter((_, j) => j !== i), 'model-new'); toast(`${m}을 목록에서 뺐습니다`); } }, icon('trash')))))),
+  }, '지금 쓰는 순서 보기');
+
+  // 고르기: 체크한 모델을 위에서부터 차례로
+  const rows = modelChoices(results, models);
+  const toggle = (m, on) => {
+    const next = on ? [...models, m] : models.filter((x) => x !== m);
+    if (!next.length) { toast('모델을 하나 이상 골라 주세요', { danger: true }); render(); return; }
+    setModels(next, `model-pick-${m}`);
+  };
+  const move = (i, d) => { const l = [...models]; [l[i], l[i + d]] = [l[i + d], l[i]]; setModels(l, `model-${d < 0 ? 'up' : 'down'}-${i + d}`); };
+  const pickList = h('ul', { class: 'model-pick', 'aria-label': '쓸 모델 고르기' }, rows.map((r) => {
+    const i = models.indexOf(r.model);
+    return h('li', { class: ['row-between', 'model-item', r.checked && 'is-on'] },
+      h('label', { class: 'check-row', for: `model-pick-${r.model}` },
+        h('input', { type: 'checkbox', id: `model-pick-${r.model}`, checked: r.checked, onchange: (e) => toggle(r.model, e.target.checked) }),
+        h('span', { class: 'num' }, r.checked ? `${i + 1}. ${r.model}` : r.model)),
+      h('span', { class: 'row' }, statusBadge(r.status),
+        r.checked ? h('button', { type: 'button', class: 'icon-btn', id: `model-up-${i}`, disabled: i === 0, 'aria-label': `${r.model} 위로`, onclick: () => move(i, -1) }, icon('up')) : null,
+        r.checked ? h('button', { type: 'button', class: 'icon-btn', id: `model-down-${i}`, disabled: i === models.length - 1, 'aria-label': `${r.model} 아래로`, onclick: () => move(i, 1) }, icon('down')) : null));
+  }));
+
+  // 직접 넣기 (고급)
+  const input = h('input', { class: 'input', type: 'text', id: 'model-new', autocomplete: 'off', spellcheck: 'false', placeholder: '예: gemini-2.5-flash' });
+  const manual = h('details', {}, h('summary', { class: 'small' }, '모델 이름 직접 넣기'),
     h('div', { class: 'row align-end' },
-      field('모델 추가', input),
+      field('모델 이름', input),
       h('button', {
-        type: 'button', class: 'btn btn-secondary',
+        type: 'button', class: 'btn btn-secondary btn-sm',
         onclick: () => {
           const v = input.value.trim();
           if (!/^[a-z0-9][a-z0-9.\-]{2,60}$/i.test(v)) { toast('모델 이름을 확인해 주세요 (예: gemini-2.5-flash)', { danger: true }); input.focus(); return; }
@@ -271,27 +332,20 @@ function modelSection() {
           setModels([...models, v], 'model-new');
         },
       }, icon('plus'), '추가하기'),
-      h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => { setModels([...DEFAULT_MODELS], 'model-new'); toast('모델 목록을 기본값으로 되돌렸습니다'); } }, icon('undo'), '기본값으로'),
-      h('button', {
-        type: 'button', class: 'btn btn-secondary', id: 'model-find',
-        onclick: async (e) => {
-          const key = store.getApiKey();
-          if (!key) { toast('먼저 API 키를 넣어 주세요', { danger: true }); return; }
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            const fixed = repairModels(models, await listModels({ apiKey: key }));
-            if (!fixed.length) { toast('이 키로 쓸 수 있는 글쓰기 모델을 찾지 못했습니다', { danger: true }); return; }
-            const gone = models.filter((m) => !fixed.includes(m));
-            setModels(fixed, 'model-find');
-            toast(gone.length ? `없어진 모델 ${gone.join(', ')}을 빼고 목록을 고쳤습니다` : '지금 목록의 모델을 모두 쓸 수 있습니다');
-          } catch (err) {
-            toast(err?.userMessage || '모델 목록을 받지 못했습니다', { danger: true });
-          } finally {
-            btn.disabled = false;
-          }
-        },
-      }, icon('spark'), '쓸 수 있는 모델 찾기')),
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { setModels([...DEFAULT_MODELS], 'model-new'); toast('모델 목록을 기본값으로 되돌렸습니다'); } }, icon('undo'), '기본값으로')));
+
+  return section('set-model-title', 'AI 모델과 일괄 간격',
+    h('div', { class: 'row-between' }, h('p', { class: ['small', modelCheckError && 'text-danger'], role: 'status' }, modelCheckError || checkLine), checkBtn),
+    h('div', { class: 'field' }, h('span', { class: 'label', id: 'model-mode-label' }, '쓰는 방식'), modeSeg),
+    auto
+      ? h('div', { class: 'stack gap-1' },
+        h('p', { class: 'hint' }, `내 키로 쓸 수 있는 Gemini 모델을 받아 가장 새 버전부터 차례로 씁니다 (한 번에 6개까지). 새 모델이 나오면 저절로 따라가고, 한도 초과, 혼잡, 60초 안에 답이 없으면 다음 모델로 넘어갑니다.${count('paid') ? ' 확인에서 무료 키로는 못 쓴다고 나온 모델은 건너뜁니다.' : ''} 목록을 받지 못하면 아래 [내가 고른 모델만]의 목록을 씁니다.`),
+        h('div', { class: 'row' }, showOrder), order,
+        results.length ? h('ul', { class: 'model-pick' }, results.map((r) => h('li', { class: 'row-between model-item' }, h('span', { class: 'num' }, r.model), statusBadge(r.status)))) : null)
+      : h('div', { class: 'stack gap-1' },
+        h('p', { class: 'hint' }, '체크한 모델만 위에서부터 차례로 씁니다. 한도 초과, 혼잡, 시간초과면 다음 모델로 넘어갑니다. 결제한 키라면 프로(pro) 모델도 \'쓸 수 있음\'으로 나옵니다.'),
+        rows.length ? pickList : h('p', { class: 'small muted' }, '확인한 모델이 없습니다. 위의 [모델 확인]을 눌러 주세요.'),
+        manual),
     field('일괄 초안 동시에 보낼 학생 수', conc, '일괄 초안과 AI 점검을 이만큼 한꺼번에 보냅니다 (기본 30). 한도 초과·혼잡·시간초과로 잠시 안 된 학생은 다음 모델로 넘기고, 그래도 안 되면 20초 뒤 두 번까지 다시 합니다. 1로 하면 예전처럼 한 명씩 아래 간격을 두고 보냅니다.'),
     field('한 명씩 보낼 때 간격 (초)', interval, '동시에 보낼 학생 수가 1일 때만 씁니다. 무료 키는 분당 요청 수가 적으니 5초 이상을 권합니다.'));
 }
@@ -609,7 +663,8 @@ function render() {
     viewHeader('설정', '설정은 구글 드라이브(연결했을 때)와 백업 파일에 함께 저장됩니다. API 키는 백업 파일에 들어가지 않습니다.'),
     keySection(),
     driveHost,
-    h('div', { class: 'grid-2' }, schoolSection(), modelSection()),
+    modelSection(),
+    schoolSection(),
     limitSection(),
     fbHost,
     wipeSection(),

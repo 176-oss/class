@@ -14,7 +14,7 @@ export const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models
 // 부하 시험(2026-12)에서 한 명씩 보낼 때 가장 느린 답이 43초였다. 넉넉히 60초 기다리고, 넘으면 다음 모델로
 export const DEFAULT_TIMEOUT_MS = 60000;
 
-const SWITCH_KINDS = new Set(['quota-minute', 'quota-day', 'busy', 'model', 'timeout']);
+const SWITCH_KINDS = new Set(['quota-minute', 'quota-day', 'paid', 'busy', 'model', 'timeout']);
 const BLOCK_REASONS = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION', 'OTHER']);
 
 function cleanModelName(model) {
@@ -47,6 +47,8 @@ export function classifyError(status, bodyText) {
   if (status === 401 || status === 403) return new AiError('key', msg, extra);
   if (status === 404) return new AiError('model', msg, extra);
   if (status === 429) {
+    // 무료 키에 한도가 0인 모델 (결제해야 쓸 수 있음)
+    if (/limit:\s*0(?![\d.])/i.test(body)) return new AiError('paid', msg, extra);
     if (/perday|per day|daily/i.test(body)) return new AiError('quota-day', msg, extra);
     return new AiError('quota-minute', msg, extra);
   }
@@ -200,9 +202,60 @@ export function rankTextModels(names) {
 }
 
 /** 최신순 자동 목록: 내 키로 쓸 수 있는 모델을 받아 앞에서 AUTO_TRY 개 */
-export async function latestModels({ apiKey, fetchImpl = globalThis.fetch, signal } = {}) {
-  return rankTextModels(await availableModels({ apiKey, fetchImpl, signal })).slice(0, AUTO_TRY);
+export async function latestModels({ apiKey, fetchImpl = globalThis.fetch, signal, skip = [] } = {}) {
+  const no = new Set((Array.isArray(skip) ? skip : []).map(cleanModelName));
+  return rankTextModels(await availableModels({ apiKey, fetchImpl, signal })).filter((m) => !no.has(m)).slice(0, AUTO_TRY);
 }
+
+/** 모델 확인 결과에서 '결제 필요'로 나온 모델 (자동 모드에서 건너뜀) */
+export const paidModels = (check) => (Array.isArray(check?.results) ? check.results : []).filter((r) => r.status === 'paid').map((r) => r.model);
+
+const PROBE_PROMPT = { system: '아주 짧게 JSON 으로 답함.', user: '{"ok":true} 를 그대로 답함.' };
+const PROBE_STATUS = { paid: 'paid', 'quota-day': 'limited', 'quota-minute': 'limited', busy: 'busy', timeout: 'busy', parse: 'ok', blocked: 'ok' };
+
+/**
+ * 내 키로 쓸 수 있는 모델 확인: 목록을 최신순으로 받아 앞에서 max 개에 아주 짧은 시험 요청을 보낸다 (학생 정보 없음).
+ * status: ok(쓸 수 있음) | paid(무료 키로는 못 씀) | limited(오늘·지금 한도를 다 씀) | busy(혼잡·시간초과) | error. 없어진 모델(404)은 뺀다.
+ * 키가 틀리면 AiError('key') 를 던진다. 반환 { at, results: [{ model, status }] } (최신순)
+ */
+export async function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 8, concurrency = 4, timeoutMs = 20000, signal, now = Date.now } = {}) {
+  const names = rankTextModels(await listModels({ apiKey, fetchImpl, signal })).slice(0, max);
+  const out = new Array(names.length);
+  let next = 0;
+  let keyError = null;
+  const worker = async () => {
+    while (next < names.length && !keyError) {
+      const i = next++;
+      const model = names[i];
+      try {
+        await callOnce({ model, apiKey, prompt: PROBE_PROMPT, fetchImpl, timeoutMs, signal });
+        out[i] = { model, status: 'ok' };
+      } catch (err) {
+        const kind = err?.kind || 'unknown';
+        if (kind === 'key') { keyError = err; return; }
+        if (kind === 'aborted') throw err;
+        out[i] = kind === 'model' ? null : { model, status: PROBE_STATUS[kind] || 'error' };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, names.length) }, worker));
+  if (keyError) throw keyError;
+  return { at: now(), results: out.filter(Boolean) };
+}
+
+/** 확인 결과로 고를 목록 만들기: 지금 쓰는 모델(체크)을 그 순서대로, 나머지는 확인 결과 순서로 (체크 안 함) */
+export function modelChoices(results, current) {
+  const res = Array.isArray(results) ? results : [];
+  const statusOf = new Map(res.map((r) => [r.model, r.status]));
+  const cur = [...new Set((Array.isArray(current) ? current : []).map(cleanModelName).filter(Boolean))];
+  return [
+    ...cur.map((model) => ({ model, status: statusOf.get(model) || 'unknown', checked: true })),
+    ...res.filter((r) => !cur.includes(r.model)).map((r) => ({ model: r.model, status: r.status, checked: false })),
+  ];
+}
+
+/** 처음 고를 모델: 확인 결과 가운데 쓸 수 있는 것(ok, 한도만 찬 것, 혼잡) 최신순 */
+export const defaultPick = (results) => (Array.isArray(results) ? results : []).filter((r) => ['ok', 'limited', 'busy'].includes(r.status)).map((r) => r.model);
 
 /** 지금 목록에서 없어진 모델을 빼고, 쓸 수 있는 모델로 채운 새 목록 */
 export function repairModels(current, available) {
@@ -257,14 +310,14 @@ async function tryModels(list, { apiKey, prompt, fetchImpl, timeoutMs, signal },
  * 다 실패하면 가장 쓸모 있는 AiError 를 던짐.
  * @returns {Promise<{ text: string, model: string, models?: string[] }>}
  */
-export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, signal, autoModels = true, onModels, latest = false } = {}) {
+export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, signal, autoModels = true, onModels, latest = false, skip = [] } = {}) {
   if (!apiKey || !String(apiKey).trim()) throw new AiError('key', 'API 키가 없음');
   let list = (Array.isArray(models) && models.length ? models : DEFAULT_MODELS).map(cleanModelName).filter(Boolean);
   if (typeof fetchImpl !== 'function') throw new AiError('network', 'fetch 를 쓸 수 없음');
   // 최신순 자동: 설정 목록 대신 내 키로 쓸 수 있는 최신 모델부터. 목록을 못 받으면 설정 목록으로
   if (latest) {
     let auto = [];
-    try { auto = await latestModels({ apiKey, fetchImpl, signal }); } catch { /* 설정 목록으로 */ }
+    try { auto = await latestModels({ apiKey, fetchImpl, signal, skip }); } catch { /* 설정 목록으로 */ }
     if (auto.length) { list = auto; autoModels = false; }
   }
   const opts = { apiKey, prompt, fetchImpl, timeoutMs, signal };
@@ -375,6 +428,7 @@ function send(prompt, { settings, apiKey, fake, fetchImpl, timeoutMs, signal, fa
     : callGemini({
       models: settings?.models,
       latest: settings?.modelsAuto !== false,
+      skip: paidModels(settings?.modelCheck),
       apiKey,
       prompt,
       fetchImpl: fetchImpl ?? globalThis.fetch,
@@ -443,6 +497,6 @@ export async function aiCheck({ record, text, studentName = '', roster = [], set
     throw new AiError('privacy', '요청에 학번이나 이름이 남아 있어 보내지 않음');
   }
   const useFake = fake ?? Boolean(settings?.devFakeAI);
-  const raw = useFake ? fakeCheck(sent) : (await callGemini({ models: settings?.models, latest: settings?.modelsAuto !== false, apiKey, prompt, fetchImpl: fetchImpl ?? globalThis.fetch, timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS, signal })).text;
+  const raw = useFake ? fakeCheck(sent) : (await callGemini({ models: settings?.models, latest: settings?.modelsAuto !== false, skip: paidModels(settings?.modelCheck), apiKey, prompt, fetchImpl: fetchImpl ?? globalThis.fetch, timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS, signal })).text;
   return toCheckIssues(parseCheckResponse(raw, sent), text);
 }
