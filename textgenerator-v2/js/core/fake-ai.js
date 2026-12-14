@@ -124,7 +124,7 @@ function fakeEvents(user) {
   const a = s.indexOf('[행사]\n');
   if (a < 0) return [];
   const b = s.indexOf('\n행사마다', a);
-  return s.slice(a + '[행사]\n'.length, b < 0 ? undefined : b).split('\n').map((l) => l.trim()).filter(Boolean);
+  return s.slice(a + '[행사]\n'.length, b < 0 ? undefined : b).split('\n').map((l) => l.split(' — 이 행사에서 한 활동:')[0].trim()).filter(Boolean);
 }
 
 export async function fakeGenerate(prompt, { delayMs = 300, signal } = {}) {
@@ -133,7 +133,9 @@ export async function fakeGenerate(prompt, { delayMs = 300, signal } = {}) {
   if (String(user ?? '').includes(STYLE_SUMMARY_MARK)) return { text: JSON.stringify({ rules: fakeStyleRules(user) }), model: 'fake' };
   const refine = extractRefine(user);
   if (refine) return { text: JSON.stringify({ drafts: [fakeRefine(refine.text, refine.request, extractMemo(user))] }), model: 'fake' };
-  const memo = extractMemo(user);
+  // 행사마다 적은 '이 행사에서 한 활동'도 글감으로 쓴다
+  const notes = [...String(user ?? '').matchAll(/ — 이 행사에서 한 활동: ([^\n]+)/g)].map((m) => m[1].trim());
+  const memo = [extractMemo(user), ...notes].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ');
   const count = extractCount(user);
   const traitLine = (String(user ?? '').match(/\[드러낼 모습\] ([^\n]+)/) || [])[1];
   if (traitLine && memo.replace(/\s+/g, '').length < 30) {

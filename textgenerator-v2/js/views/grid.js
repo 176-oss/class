@@ -10,7 +10,7 @@ import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
 import { writeBatch, groupsForCheck } from '../core/handoff.js';
-import { checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList, parseEventSheet, pickEventSheet, matchStudent } from '../core/grid.js';
+import { eventsForPrompt, checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList, parseEventSheet, pickEventSheet, matchStudent } from '../core/grid.js';
 import { readSheetBook } from '../xlsx-io.js';
 
 const G = {
@@ -20,6 +20,7 @@ const G = {
   selected: new Set(), // 기록 id
   panel: false,
   common: '',
+  evNotes: {}, // 행사 id -> 이 행사에서 한 활동 (고른 학생 공통)
   traits: new Set(),
   targetBytes: null, // 목표 바이트 (null 이면 영역 한도의 70%)
   withOwn: true,
@@ -69,7 +70,10 @@ const eventsOf = (cls) => { const a = schoolEvents(); const ids = new Set(a.map(
 const writeSchoolEvents = (list) => store.updateSettings({ events: { ...(store.state.settings?.events || {}), [G.area]: list } });
 const newEventId = () => `e_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const pickedEventList = (row) => (EVENT_AREAS.includes(G.area) ? eventsOf(row?.cls).filter((e) => G.evIds.has(e.id)) : []);
-const pickedEvents = (row) => pickedEventList(row).map(eventLabel);
+const pickedEvents = (row) => eventsForPrompt(pickedEventList(row), G.evNotes);
+// 고른 학생 모두에게 쓸 글감: 공통 특징 또는 체크한 행사에 적은 활동
+const hasEventNotes = () => EVENT_AREAS.includes(G.area) && [...G.evIds].some((id) => String(G.evNotes[id] ?? '').trim());
+const hasShared = () => !!(G.common.trim() || hasEventNotes());
 
 // ---------- 계산 ----------
 function classesForArea() {
@@ -873,7 +877,7 @@ function renderPanel() {
     oninput: (e) => { G.common = e.target.value; updateMakeButtons(); },
   });
   const picked = pickExamples(store.getStyles(), G.area, G.area === 'subject' ? (sel[0]?.cls.subject || null) : null);
-  const canMake = !G.job && !noKey() && sel.length > 0 && (G.common.trim() || G.withOwn || G.traits.size > 0);
+  const canMake = !G.job && !noKey() && sel.length > 0 && (hasShared() || G.withOwn || G.traits.size > 0);
   clear(els.panel,
     h('div', { class: 'panel-head' },
       h('h2', { class: 'card-title' }, '일괄 작성'),
@@ -886,7 +890,7 @@ function renderPanel() {
     groupSection(sel),
     h('section', { class: 'stack', 'aria-labelledby': 'gp-2' },
       h('h3', { class: 'section-title', id: 'gp-2' }, '2 특징'),
-      field('공통 특징', common, '이름과 학번은 AI로 보내지 않습니다. 학생마다 다른 글이 되도록 학생 메모를 함께 쓸 수 있습니다.'),
+      field(EVENT_AREAS.includes(G.area) ? '공통 특징 (행사와 상관없는 것)' : '공통 특징', common, EVENT_AREAS.includes(G.area) ? '행사에서 한 활동은 위 행사 칸에 행사마다 적습니다. 이름과 학번은 AI로 보내지 않습니다.' : '이름과 학번은 AI로 보내지 않습니다. 학생마다 다른 글이 되도록 학생 메모를 함께 쓸 수 있습니다.'),
       h('div', { class: 'field' }, h('span', { class: 'label', id: 'gp-traits' }, '드러낼 모습'),
         h('div', { class: 'row chips', role: 'group', 'aria-labelledby': 'gp-traits' }, traits.map((t) => chip(t, G.traits.has(t), (on) => { if (on) G.traits.add(t); else G.traits.delete(t); updateMakeButtons(); })))),
       targetBytesField(),
@@ -902,7 +906,7 @@ function updateMakeButtons() {
   const n = selectedRows().length;
   const base = !G.job && !G.candBusy && !noKey() && n > 0;
   els.panel?.querySelectorAll('[data-make]').forEach((b) => {
-    const hasInput = G.common.trim() || G.traits.size > 0;
+    const hasInput = hasShared() || G.traits.size > 0;
     b.disabled = !(base && (b.dataset.make === 'shared' ? hasInput && G.cands.length < candidateTarget(n) : (hasInput || G.withOwn)));
   });
 }
@@ -1204,7 +1208,7 @@ function eventsBox(sel) {
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-ev' },
     h('div', { class: 'row-between' }, h('h3', { class: 'section-title', id: 'gp-ev' }, '행사 (이번 글에 넣을 것을 체크)'),
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => showEvents() }, '행사 목록')),
-    list.length ? h('div', { class: 'stack gap-1 grid-ev-list', role: 'group', 'aria-labelledby': 'gp-ev' }, list.map((e) => h('div', { class: 'row-between' },
+    list.length ? h('div', { class: 'stack gap-1 grid-ev-list', role: 'group', 'aria-labelledby': 'gp-ev' }, list.map((e) => h('div', { class: ['stack', 'gap-1', G.evIds.has(e.id) && 'grid-ev-on'] }, h('div', { class: 'row-between' },
       h('label', { class: 'check-row', for: `gp-ev-${e.id}` },
         h('input', { type: 'checkbox', id: `gp-ev-${e.id}`, checked: G.evIds.has(e.id), onchange: (ev) => { pick(e.id, ev.target.checked); renderPanel(); document.getElementById(`gp-ev-${e.id}`)?.focus(); } }),
         h('span', {}, eventLabel(e))),
@@ -1213,13 +1217,19 @@ function eventsBox(sel) {
         writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id);
         toast(`행사를 지웠습니다: ${eventLabel(e)}`, { action: '되돌리기', onAction: () => { writeSchoolEvents(before); renderPanel(); renderBar(); } });
         renderPanel(); renderBar();
-      } }, '지우기'))))
+      } }, '지우기')),
+      // 체크한 행사: 이 행사에서 한 활동 (고른 학생 모두에게 같은 내용)
+      G.evIds.has(e.id) ? h('textarea', {
+        class: 'textarea grid-ev-note', id: `gp-ev-note-${e.id}`, rows: '2', value: G.evNotes[e.id] || '',
+        'aria-label': `${eventLabel(e)}에서 한 활동`, placeholder: `${e.name}에서 한 활동 (고른 학생 공통). 예: 반 계주 선수로 뛰고 응원을 이끎.`,
+        oninput: (ev) => { G.evNotes[e.id] = ev.target.value; updateMakeButtons(); },
+      }) : null)))
       : h('p', { class: 'hint' }, '행사 목록이 없습니다. [행사 목록]에서 학교 행사를 한꺼번에 넣거나 아래에서 하나씩 더하세요.'),
     h('details', {}, h('summary', {}, '행사 하나 더하기'),
       h('div', { class: 'stack gap-1' }, h('div', { class: 'grid-2' }, field('행사 이름', nameIn), field('날짜 또는 기간', dateIn)), err,
         h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: add }, icon('plus'), '행사 더하기')))),
     h('p', { class: 'hint' }, n
-      ? `체크한 행사 ${n}개를 '행사명(날짜)'로 시작해 씁니다. 붙여넣기는 '뒤에 이어씀'이라 행사마다 만든 글이 최종본에 쌓입니다.`
+      ? `체크한 행사 ${n}개를 '행사명(날짜)'로 시작해 쓰고, 행사 아래 적은 활동은 그 행사 문장에 넣습니다. 붙여넣기는 '뒤에 이어씀'이라 행사마다 만든 글이 최종본에 쌓입니다.`
       : '행사를 체크하면 글을 행사명(2026.05.14.) 형식으로 시작합니다.'));
 }
 
@@ -1302,14 +1312,14 @@ function sharedSections(sel) {
   const assigned = sel.filter((r) => G.assign.has(r.rec.id) && G.cands[G.assign.get(r.rec.id)]?.trim());
   const target = candidateTarget(sel.length);
   const remain = Math.max(0, target - G.cands.length);
-  const canMake = !G.candBusy && !G.job && !noKey() && sel.length > 0 && (G.common.trim() || G.traits.size > 0) && remain > 0;
+  const canMake = !G.candBusy && !G.job && !noKey() && sel.length > 0 && (hasShared() || G.traits.size > 0) && remain > 0;
   return [
     h('section', { class: 'stack', 'aria-labelledby': 'gp-3' },
       h('h3', { class: 'section-title', id: 'gp-3' }, '3 후보 만들기'),
       methodSeg(),
-      h('p', { class: 'hint' }, `위의 공통 특징만으로 후보를 만듭니다 (학생 메모와 모둠 메모는 쓰지 않음). 고른 학생 ${sel.length}명에 5개를 더해 ${target}개까지 만들고, 만든 뒤 후보마다 붙일 학생을 고르세요.`),
+      h('p', { class: 'hint' }, `위의 공통 특징과 행사별 활동만으로 후보를 만듭니다 (학생 메모와 모둠 메모는 쓰지 않음). 고른 학생 ${sel.length}명에 5개를 더해 ${target}개까지 만들고, 만든 뒤 후보마다 붙일 학생을 고르세요.`),
       noKey() ? h('p', { class: 'hint' }, '설정에서 API 키를 넣으면 만들 수 있습니다. ', h('a', { href: '#settings' }, '설정으로 가기')) : null,
-      !G.common.trim() && !G.traits.size ? h('p', { class: 'hint' }, '공통 특징을 적거나 드러낼 모습을 골라 주세요.') : null,
+      !hasShared() && !G.traits.size ? h('p', { class: 'hint' }, '공통 특징이나 행사에서 한 활동을 적거나 드러낼 모습을 골라 주세요.') : null,
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn btn-primary', 'data-make': 'shared', disabled: !canMake, onclick: makeShared }, icon('spark'), G.candBusy ? '만드는 중' : (G.cands.length ? `후보 ${remain}개 더 만들기` : `후보 ${target}개 만들기`)),
         G.cands.length ? h('button', { type: 'button', class: 'btn btn-ghost', disabled: G.candBusy, onclick: () => { G.cands = []; G.assign = new Map(); renderPanel(); } }, '후보 모두 지우기') : null,
@@ -1366,7 +1376,7 @@ function candCard(i, sel) {
 function makeShared() {
   const sel = selectedRows();
   if (!sel.length) { toast('표에서 학생을 먼저 고르세요'); return; }
-  if (!G.common.trim() && !G.traits.size) { toast('공통 특징을 적거나 드러낼 모습을 골라 주세요'); return; }
+  if (!hasShared() && !G.traits.size) { toast('공통 특징이나 행사에서 한 활동을 적거나 드러낼 모습을 골라 주세요'); return; }
   const need = candidateTarget(sel.length) - G.cands.length;
   if (need <= 0) { toast('후보가 이미 충분합니다'); return; }
   flushEdits();

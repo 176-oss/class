@@ -331,7 +331,7 @@ export async function generateDrafts({
     subject: record.subject,
     achievement: ach,
     achievementReached: !!record.achievementReached,
-    events: (record.events || []).map((e) => scrubMemo(e, people)),
+    events: (record.events || []).map((e) => (e && typeof e === 'object' ? { label: scrubMemo(e.label, people), note: scrubMemo(e.note, people) } : scrubMemo(e, people))),
     request: scrubMemo(record.request || '', people),
     memo,
     traits: record.traits,
