@@ -269,3 +269,5 @@ a.sync-status-text { text-decoration: underline; }
 .ev-table td.nowrap { white-space: nowrap; width: 1%; }
 .ev-table td:last-child { width: 1%; text-align: right; }
 .ev-undo { padding: .4rem .6rem; border-radius: 8px; background: var(--surface-2, #f4efe6); }
+.ev-editing td { vertical-align: top; }
+.ev-editing input { width: 100%; min-width: 9rem; }

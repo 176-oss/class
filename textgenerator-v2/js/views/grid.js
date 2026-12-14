@@ -1014,6 +1014,44 @@ function showEvents() {
   // 지운 뒤 되돌리기: 열린 창 바깥(토스트)은 누를 수 없어 창 안에 둔다
   let undo = null; // { before, msg }
   const removeAll = (before, msg) => { undo = { before, msg }; };
+  let editId = null; // 고치는 중인 행사
+  let editError = '';
+  let editDraft = null; // 오류가 나도 적던 글을 지키려고
+  const year = store.state.settings?.schoolYear;
+  function saveEdit(e, dateIn, nameIn) {
+    const name = nameIn.value.replace(/\s+/g, ' ').trim();
+    const d = formatEventDate(dateIn.value, year);
+    editDraft = { date: dateIn.value, name: nameIn.value };
+    if (!name) { editError = '행사 이름을 적어 주세요.'; renderList(); return; }
+    if (!d.ok) { editError = d.error; renderList(); return; }
+    const before = schoolEvents();
+    if (before.some((x) => x.id !== e.id && x.name === name && x.date === d.value)) { editError = '같은 행사가 이미 있습니다.'; renderList(); return; }
+    editId = null; editError = ''; editDraft = null;
+    if (name !== e.name || d.value !== e.date) {
+      writeSchoolEvents(saveEvent(before, { id: e.id, name, date: d.value }));
+      removeAll(before, `행사를 고쳤습니다: ${eventLabel({ name, date: d.value })}`);
+    }
+    afterChange();
+    document.querySelector(`[data-ev-edit="${e.id}"]`)?.focus();
+  }
+  function editRow(e) {
+    const dateIn = h('input', { class: 'input', id: 'ev-edit-date', value: editDraft?.date ?? e.date, 'aria-label': '날짜', autocomplete: 'off' });
+    const nameIn = h('input', { class: 'input', id: 'ev-edit-name', value: editDraft?.name ?? e.name, 'aria-label': '행사 이름', maxlength: '60', autocomplete: 'off' });
+    const cancel = () => { editId = null; editError = ''; editDraft = null; renderList(); document.querySelector(`[data-ev-edit="${e.id}"]`)?.focus(); };
+    const onKey = (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); saveEdit(e, dateIn, nameIn); }
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancel(); }
+    };
+    dateIn.addEventListener('keydown', onKey);
+    nameIn.addEventListener('keydown', onKey);
+    setTimeout(() => nameIn.focus(), 0);
+    return h('tr', { class: 'ev-editing' },
+      h('td', {}, dateIn),
+      h('td', {}, nameIn, editError ? h('div', { class: 'small text-danger', role: 'alert' }, editError) : null),
+      h('td', { class: 'nowrap' },
+        h('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'ev-edit-save', onclick: () => saveEdit(e, dateIn, nameIn) }, '저장'),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: cancel }, '취소')));
+  }
   function renderList() {
     const all = schoolEvents();
     const q = query.trim();
@@ -1031,17 +1069,18 @@ function showEvents() {
         } }, icon('trash'), '모두 지우기') : null),
       shown.length
         ? h('div', { class: 'table-wrap ev-table-wrap' }, h('table', { class: 'table ev-table' },
-          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, '날짜'), h('th', { scope: 'col' }, '행사'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, '지우기')))),
-          h('tbody', {}, shown.map((e) => h('tr', {},
+          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, '날짜'), h('th', { scope: 'col' }, '행사'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, '고치기·지우기')))),
+          h('tbody', {}, shown.map((e) => (e.id === editId ? editRow(e) : h('tr', {},
             h('td', { class: 'nowrap' }, e.date),
             h('td', {}, e.name),
-            h('td', {}, h('button', { type: 'button', class: 'icon-btn', 'aria-label': `${eventLabel(e)} 지우기`, onclick: () => {
+            h('td', { class: 'nowrap' }, h('button', { type: 'button', class: 'icon-btn', 'data-ev-edit': e.id, 'aria-label': `${eventLabel(e)} 고치기`, title: '고치기', onclick: () => { editId = e.id; editError = ''; editDraft = null; renderList(); } }, icon('edit')),
+              h('button', { type: 'button', class: 'icon-btn', title: '지우기', 'aria-label': `${eventLabel(e)} 지우기`, onclick: () => {
               const before = schoolEvents();
               writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id);
               removeAll(before, `행사를 지웠습니다: ${eventLabel(e)}`);
               afterChange();
               document.getElementById('ev-search')?.focus();
-            } }, icon('trash'))))))))
+            } }, icon('trash')))))))))
         : h('p', { class: 'small muted' }, all.length ? '찾는 행사가 없습니다.' : '등록된 행사가 없습니다. [행사 목록 가져오기]로 넣어 주세요.'));
   }
   const search = h('input', { class: 'input', type: 'search', id: 'ev-search', autocomplete: 'off', placeholder: '행사 이름이나 날짜로 찾기 (예: 체험, 2026.05)', oninput: (e) => { query = e.target.value; renderList(); } });
@@ -1050,7 +1089,7 @@ function showEvents() {
     title: `${label} 행사 목록`,
     wide: true,
     body: [
-      h('p', { class: 'small' }, '모든 반이 함께 쓰는 학교 행사 목록입니다. 학생 패널의 \'행사\'에서 이 목록을 골라 초안에 넣습니다.'),
+      h('p', { class: 'small' }, '모든 반이 함께 쓰는 학교 행사 목록입니다. 학생 패널의 \'행사\'에서 이 목록을 골라 초안에 넣습니다. 연필 단추로 날짜와 이름을 고칩니다 (Enter 저장, Esc 취소).'),
       field('행사 찾기', search),
       listHost,
     ],
