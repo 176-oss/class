@@ -265,32 +265,62 @@ export { byteLength };
 // ---------- 행사 (자율·진로): 반에 cls.events = { autonomy: [], career: [] } 로 저장 ----------
 export const EVENT_AREAS = ['autonomy', 'career'];
 
-/** 날짜 한 개를 'YYYY.MM.DD.' 로. '2026-5-14', '2026.05.14', '20260514', '5/14'(year 필요) 를 받는다. 못 읽으면 null */
-function oneDate(raw, year) {
-  const s = String(raw ?? '').trim().replace(/\s+/g, '');
-  let y; let m; let d;
-  let r = s.match(/^(\d{4})[.\-/년](\d{1,2})[.\-/월](\d{1,2})[.일]?$/);
-  if (r) [, y, m, d] = r;
+const WEEKDAY = /\(\s*[월화수목금토일](?:요일)?\s*\)?|[월화수목금토일]요일/g;
+
+/**
+ * 날짜 한 개를 'YYYY.MM.DD.' 로. 못 읽으면 null.
+ * 받는 꼴: 2026.5.14 / 2026-05-14 / 2026/5/14 / 2026년 5월 14일 / 20260514 / 26.5.14 / 5.14 / 5/14 / 5-14 / 5월 14일, 끝의 요일 '(목)'.
+ * 월·일만 적으면 year(학년도)를 쓰고, shift 이면 1~2월은 다음 해(학년도 2026의 1월은 2027년 1월).
+ */
+function oneDate(raw, year, shift = true) {
+  const s = String(raw ?? '').replace(WEEKDAY, '').replace(/\s+/g, '').replace(/^[(\[]|[)\]]$/g, '');
+  let y; let m; let d; let r;
+  if ((r = s.match(/^(\d{4})[.\-/년](\d{1,2})[.\-/월](\d{1,2})[.일]?$/))) [, y, m, d] = r;
   else if ((r = s.match(/^(\d{4})(\d{2})(\d{2})$/))) [, y, m, d] = r;
-  else if ((r = s.match(/^(\d{1,2})[.\-/월](\d{1,2})[.일]?$/)) && year) { [, m, d] = r; y = String(year); } else return null;
+  else if ((r = s.match(/^(\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})\.?$/))) { [, y, m, d] = r; y = String(2000 + Number(y)); }
+  else if ((r = s.match(/^(\d{1,2})[.\-/월](\d{1,2})[.일]?$/)) && year) {
+    [, m, d] = r;
+    y = String(Number(year) + (shift && Number(m) <= 2 ? 1 : 0));
+  } else return null;
   const Y = Number(y); const M = Number(m); const D = Number(d);
   const dt = new Date(Y, M - 1, D);
   if (dt.getFullYear() !== Y || dt.getMonth() !== M - 1 || dt.getDate() !== D) return null;
   return `${Y}.${String(M).padStart(2, '0')}.${String(D).padStart(2, '0')}.`;
 }
 
+/** 기간의 끝에 일만 적은 것 ('15일', '16.') -> 시작 날짜의 연·월로 */
+function dayOnly(raw, start) {
+  const r = String(raw ?? '').replace(WEEKDAY, '').replace(/\s+/g, '').match(/^(\d{1,2})[.일]?$/);
+  if (!r || !start) return null;
+  return oneDate(`${start.slice(0, 4)}.${start.slice(5, 7)}.${r[1]}`, null);
+}
+
+/** 기간 나누기: '~' 가 있으면 거기서, 없으면 양쪽이 날짜가 되는 '-' 에서. 셋 이상이면 null */
+function splitRange(s, year) {
+  const tilde = s.split(/[~～〜–—]/);
+  if (tilde.length > 2) return null;
+  if (tilde.length === 2) return tilde;
+  for (let i = s.indexOf('-'); i > 0; i = s.indexOf('-', i + 1)) {
+    const left = s.slice(0, i); const right = s.slice(i + 1);
+    const a = oneDate(left, year);
+    if (a && (oneDate(right, Number(a.slice(0, 4)), false) || dayOnly(right, a))) return [left, right];
+  }
+  return [s];
+}
+
 /**
- * 행사 날짜를 기재요령 형식으로 (중 77, 고 82): 하루 '2026.05.14.', 기간 '2026.05.14.-2026.05.16.' (~ 또는 - 로 나눈 것을 받음).
+ * 행사 날짜를 기재요령 형식으로 (중 77, 고 82): 하루 '2026.05.14.', 기간 '2026.05.14.-2026.05.16.'.
+ * 여러 꼴을 받는다 (oneDate 참고). 기간은 '~' 또는 '-', 끝에 일만 적어도 됨 ('5월 14일~15일').
  * year: 월·일만 적었을 때 쓸 학년도. 반환 { ok, value, error }
  */
 export function formatEventDate(raw, year) {
   const s = String(raw ?? '').trim();
   if (!s) return { ok: false, value: '', error: '날짜를 적어 주세요 (예: 2026.05.14.).' };
-  const parts = s.split(/\s*~\s*|\s+-\s+|(?<=\.)\s*-\s*(?=\d)/);
-  if (parts.length > 2) return { ok: false, value: '', error: `'${s}'을(를) 날짜로 읽을 수 없습니다. 기간은 2026.05.14.-2026.05.16.처럼 적어 주세요.` };
+  const parts = splitRange(s, year);
+  if (!parts) return { ok: false, value: '', error: `'${s}'을(를) 날짜로 읽을 수 없습니다. 기간은 2026.05.14.-2026.05.16.처럼 적어 주세요.` };
   const a = oneDate(parts[0], year);
-  const b = parts[1] !== undefined ? oneDate(parts[1], a ? Number(a.slice(0, 4)) : year) : null;
-  if (!a || (parts[1] !== undefined && !b)) return { ok: false, value: '', error: `'${s}'을(를) 날짜로 읽을 수 없습니다. 2026.05.14.처럼 적어 주세요.` };
+  const b = parts[1] !== undefined && a ? (oneDate(parts[1], Number(a.slice(0, 4)), false) || dayOnly(parts[1], a)) : null;
+  if (!a || (parts[1] !== undefined && !b)) return { ok: false, value: '', error: `'${s.slice(0, 30)}'을(를) 날짜로 읽을 수 없습니다. 2026.05.14.처럼 적어 주세요.` };
   if (b && b < a) return { ok: false, value: '', error: '기간의 끝 날짜가 시작 날짜보다 앞입니다.' };
   return { ok: true, value: b && b !== a ? `${a}-${b}` : a, error: null };
 }
@@ -312,9 +342,42 @@ export function missingEventLabels(text, events) {
   return (Array.isArray(events) ? events : []).map(eventLabel).filter((l) => !t.includes(l));
 }
 
+const trimSep = (s) => String(s ?? '').replace(/^[\s,;:·|\-–]+|[\s,;:·|\-–]+$/g, '');
+const HEADER_WORD = /^(연번|번호|행사|행사명|이름|내용|활동\s*내용|날짜|일자|기간|일시)$/;
+
+/** 한 줄 글에서 행사명과 날짜 나누기: '행사명(날짜)', 탭으로 나눈 칸, 앞이나 뒤의 날짜. 못 하면 null */
+function splitLine(line, year) {
+  const paren = line.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+  if (paren && formatEventDate(paren[2], year).ok) return { name: paren[1], raw: paren[2] };
+  if (line.includes('\t')) return splitCells(line.split('\t'), year);
+  const tokens = line.split(/\s+/).filter(Boolean);
+  const max = Math.min(8, tokens.length - 1);
+  for (let k = max; k >= 1; k--) { // 뒤의 날짜 먼저 ('5.18 민주화운동 기념 5/18' 의 앞 5.18 은 행사명)
+    const raw = trimSep(tokens.slice(tokens.length - k).join(' '));
+    const name = trimSep(tokens.slice(0, tokens.length - k).join(' '));
+    if (name && formatEventDate(raw, year).ok) return { name, raw };
+  }
+  for (let k = max; k >= 1; k--) {
+    const raw = trimSep(tokens.slice(0, k).join(' '));
+    const name = trimSep(tokens.slice(k).join(' '));
+    if (name && formatEventDate(raw, year).ok) return { name, raw };
+  }
+  return null;
+}
+
+/** 표의 한 행(칸 여러 개): 날짜로 읽히는 칸을 찾고 나머지를 행사명으로. 머리글이면 { header: true } */
+function splitCells(cells, year) {
+  const list = cells.map((c) => String(c ?? '').trim()).filter(Boolean);
+  if (list.every((c) => HEADER_WORD.test(c))) return { header: true };
+  const at = list.findIndex((c) => formatEventDate(c, year).ok);
+  if (at < 0) return null;
+  const name = trimSep(list.filter((_, j) => j !== at).join(' '));
+  return name ? { name, raw: list[at] } : null;
+}
+
 /**
  * 학교 행사 목록 읽기 (붙여넣기 글 또는 엑셀 표 2차원 배열). 줄마다 행사명과 날짜(또는 기간).
- * 글: '행사명<탭|쉼표>날짜', '행사명(날짜)', '행사명 2026.05.14'. 표: 앞 칸 행사명, 뒤 칸들 날짜.
+ * 행사명과 날짜의 순서는 상관없다: '체육대회 5/14', '5/14 체육대회', '체육대회(5월 14일)', 탭으로 나눈 칸, 표의 두 칸.
  * 머리글 줄(행사명·날짜)은 건너뛴다. 반환 { events: [{ name, date }], errors: [줄 안내] } (최대 300개, 같은 행사는 한 번)
  */
 export function parseEventList(input, year) {
@@ -325,18 +388,12 @@ export function parseEventList(input, year) {
   rows.forEach((row, i) => {
     const cells = (Array.isArray(row) ? row : [row]).map((c) => String(c ?? '').trim()).filter(Boolean);
     if (!cells.length) return;
-    let name; let raw;
-    if (cells.length >= 2) [name, raw] = [cells[0], cells.slice(1).join(' ')];
-    else {
-      const line = cells[0];
-      const m = line.match(/^(.+?)\s*\(([^()]+)\)\s*$/) || line.match(/^(.+?)[\t,]\s*(.+)$/) || line.match(/^(.+?)\s+(\d{4}[.\-/년][\s\S]*|\d{8}[\s\S]*)$/);
-      if (!m) { errors.push(`${i + 1}째 줄: 행사명과 날짜를 나눌 수 없습니다 ('${line.slice(0, 30)}')`); return; }
-      [, name, raw] = m;
-    }
-    if (/^(행사|행사명|이름)$/.test(name) && /날짜|일자|기간/.test(raw)) return; // 머리글
-    const d = formatEventDate(raw, year);
+    const got = cells.length >= 2 ? splitCells(cells, year) : splitLine(cells[0], year);
+    if (got?.header) return;
+    if (!got) { errors.push(`${i + 1}째 줄: 행사명과 날짜를 찾지 못했습니다 ('${cells.join(' ').slice(0, 30)}')`); return; }
+    const d = formatEventDate(got.raw, year);
     if (!d.ok) { errors.push(`${i + 1}째 줄: ${d.error}`); return; }
-    name = name.replace(/\s+/g, ' ').slice(0, 60);
+    const name = got.name.replace(/\s+/g, ' ').slice(0, 60);
     const k = `${name}|${d.value}`;
     if (seen.has(k)) return;
     seen.add(k);
@@ -344,6 +401,74 @@ export function parseEventList(input, year) {
   });
   if (events.length > 300) { errors.push('행사는 300개까지만 씁니다.'); events.length = 300; }
   return { events, errors };
+}
+
+/** 학년 칸 읽기: '1,2,3' -> [1,2,3], '3학년' -> [3], '1~3학년' -> [1,2,3]. 없으면 [] */
+export function gradesOfCell(text) {
+  const s = String(text ?? '');
+  const out = new Set();
+  for (const r of s.matchAll(/([1-6])\s*[~\-]\s*([1-6])/g)) for (let g = Number(r[1]); g <= Number(r[2]); g++) out.add(g);
+  if (!out.size) for (const r of s.matchAll(/[1-6]/g)) out.add(Number(r[0]));
+  return [...out].sort((a, b) => a - b);
+}
+
+const colLetter = (i) => (i < 26 ? String.fromCharCode(65 + i) : `${String.fromCharCode(64 + Math.floor(i / 26))}${String.fromCharCode(65 + (i % 26))}`);
+
+/**
+ * 학교에서 공유하는 생기부 안내 시트(예: 자율·진로)를 그대로 읽기.
+ * 위 10행 안에서 '날짜' 칸과 '내용·행사' 칸이 함께 있는 머리글을 찾고, 그 칸만 읽는다 (메모 칸, '합계' 줄은 건너뜀).
+ * 날짜 칸이 빈 줄(병합된 칸)은 위 줄 날짜를 이어 쓴다. grade 를 주면 '학년' 칸에 그 학년이 있는 행사만 (학년 칸이 비면 넣음).
+ * 머리글이 없으면 parseEventList 와 같다.
+ * 반환 { events, errors, skippedGrade, columns: { header(행 번호), date, name, grade(열 글자|null) } | null }
+ */
+export function parseEventSheet(rows, { year, grade = null } = {}) {
+  const table = (Array.isArray(rows) ? rows : []).map((r) => (Array.isArray(r) ? r : [r]).map((c) => String(c ?? '').trim()));
+  let h = -1; let dateCol = -1; let nameCol = -1; let gradeCol = -1;
+  for (let i = 0; i < Math.min(10, table.length) && h < 0; i++) {
+    const row = table[i];
+    const d = row.findIndex((c) => /^(날짜|일자|일시|기간)$/.test(c.replace(/\s+/g, '')));
+    if (d < 0) continue;
+    const n = row.findIndex((c, j) => j !== d && /(내용|행사|활동)/.test(c));
+    if (n < 0) continue;
+    h = i; dateCol = d; nameCol = n;
+    gradeCol = row.findIndex((c) => /^(대상\s*)?학년$/.test(c));
+  }
+  if (h < 0) return { ...parseEventList(table, year), skippedGrade: 0, columns: null };
+  const events = [];
+  const errors = [];
+  const seen = new Set();
+  let skippedGrade = 0;
+  let last = null;
+  for (let i = h + 1; i < table.length; i++) {
+    const row = table[i];
+    if (row.some((c) => /합계/.test(c))) continue;
+    const name = (row[nameCol] || '').replace(/\s+/g, ' ');
+    const raw = row[dateCol] || '';
+    if (raw) {
+      const d = formatEventDate(raw, year);
+      if (d.ok) last = d.value;
+      else if (name) { errors.push(`${i + 1}행: ${d.error}`); continue; }
+    }
+    if (!name) continue;
+    if (!last) { errors.push(`${i + 1}행: '${name.slice(0, 20)}'의 날짜가 없습니다.`); continue; }
+    if (grade && gradeCol >= 0) {
+      const gs = gradesOfCell(row[gradeCol]);
+      if (gs.length && !gs.includes(Number(grade))) { skippedGrade += 1; continue; }
+    }
+    const k = `${name}|${last}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    events.push({ name: name.slice(0, 60), date: last });
+  }
+  if (events.length > 300) { errors.push('행사는 300개까지만 씁니다.'); events.length = 300; }
+  return { events, errors, skippedGrade, columns: { header: h + 1, date: colLetter(dateCol), name: colLetter(nameCol), grade: gradeCol >= 0 ? colLetter(gradeCol) : null } };
+}
+
+/** 여러 시트 가운데 이 영역에 맞는 시트: 이름에 '자율'(자율·자치) 또는 '진로'가 있는 것, 없으면 첫 시트 */
+export function pickEventSheet(names, area) {
+  const list = Array.isArray(names) ? names : [];
+  const want = area === 'autonomy' ? /자율|자치/ : area === 'career' ? /진로/ : null;
+  return (want && list.find((n) => want.test(n))) || list[0] || '';
 }
 
 // ---------- 학생 찾기 (칩 판 검색) ----------

@@ -263,3 +263,9 @@ a.sync-status-text { text-decoration: underline; }
   .grid-table .grid-issue-line { gap: var(--sp-1) var(--sp-3); }
   .col-resize { display: none; }
 }
+.ev-preview { margin: 0; padding-left: 1.2rem; max-height: 12rem; overflow: auto; }
+.ev-table-wrap { max-height: 50vh; overflow: auto; }
+.ev-table td { padding-top: .35rem; padding-bottom: .35rem; vertical-align: middle; }
+.ev-table td.nowrap { white-space: nowrap; width: 1%; }
+.ev-table td:last-child { width: 1%; text-align: right; }
+.ev-undo { padding: .4rem .6rem; border-radius: 8px; background: var(--surface-2, #f4efe6); }
