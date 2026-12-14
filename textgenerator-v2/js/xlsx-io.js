@@ -52,19 +52,8 @@ export function parseCsv(text) {
 }
 
 /** 엑셀/CSV 파일의 첫 시트를 문자열 2차원 배열로 */
-export async function readSheetFile(file) {
-  const isCsv = /\.csv$/i.test(file.name);
-  if (!hasXlsx()) {
-    if (isCsv) return parseCsv(await readText(file)).map((r) => r.map((c) => String(c ?? '').trim()));
-    throw new XlsxMissingError();
-  }
-  const XLSX = window.XLSX;
-  const wb = isCsv
-    ? XLSX.read(await readText(file), { type: 'string', raw: true })
-    : XLSX.read(new Uint8Array(await readArrayBuffer(file)), { type: 'array' });
-  const name = wb.SheetNames[0];
-  if (!name) return [];
-  const ws = wb.Sheets[name];
+/** 시트 하나를 2차원 배열로: 배열 i번째 = 엑셀 (i+1)행, 칸은 엑셀에 보이는 글자(날짜는 '7/14'처럼) */
+function sheetRows(XLSX, ws) {
   if (!ws || !ws['!ref']) return [];
   // 칸을 직접 읽어 빈 행도 그대로 둔다: 배열 i번째 = 엑셀 (i+1)행 (오류 행 번호가 엑셀과 맞게)
   const range = XLSX.utils.decode_range(ws['!ref']);
@@ -79,6 +68,26 @@ export async function readSheetFile(file) {
     rows.push(row);
   }
   return rows;
+}
+
+/** 파일의 모든 시트: { names, rows(name) }. CSV 는 시트 하나('CSV') */
+export async function readSheetBook(file) {
+  const isCsv = /\.csv$/i.test(file.name);
+  if (!hasXlsx()) {
+    if (!isCsv) throw new XlsxMissingError();
+    const rows = parseCsv(await readText(file)).map((r) => r.map((c) => String(c ?? '').trim()));
+    return { names: ['CSV'], rows: () => rows };
+  }
+  const XLSX = window.XLSX;
+  const wb = isCsv
+    ? XLSX.read(await readText(file), { type: 'string', raw: true })
+    : XLSX.read(new Uint8Array(await readArrayBuffer(file)), { type: 'array' });
+  return { names: [...wb.SheetNames], rows: (name) => sheetRows(XLSX, wb.Sheets[name]) };
+}
+
+export async function readSheetFile(file) {
+  const book = await readSheetBook(file);
+  return book.names.length ? book.rows(book.names[0]) : [];
 }
 
 /** 2차원 배열을 .xlsx 로 내려받기. 모든 칸은 글자로 넣어 학번 앞 0이 사라지지 않게 함 */
