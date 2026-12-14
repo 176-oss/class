@@ -6,6 +6,7 @@ import { toast, announce, chip, seg, badge, alertBox, emptyState, field, progres
 import * as store from '../store.js';
 import { AREA_LABELS, STATUS_LABELS, TRAITS_BY_AREA, KIND_LABELS, newCandidate, deriveStatus, recordKey, batchOptions } from '../core/model.js';
 import { byteLength, byteLevel } from '../core/bytes.js';
+import { angleFor } from '../core/prompt.js';
 import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
@@ -21,6 +22,8 @@ const G = {
   panel: false,
   common: '',
   evNotes: {}, // 행사 id -> 이 행사에서 한 활동 (고른 학생 공통)
+  evQuery: '', // 패널 행사 찾기
+  evPickOpen: null, // 패널 '행사 고르기' 펼침 (null: 고른 행사가 없을 때만 펼침)
   traits: new Set(),
   targetBytes: null, // 목표 바이트 (null 이면 영역 한도의 70%)
   withOwn: true,
@@ -1204,26 +1207,44 @@ function eventsBox(sel) {
     renderPanel(); renderBar();
     document.getElementById('gp-ev-name')?.focus();
   };
-  const n = list.filter((e) => G.evIds.has(e.id)).length;
+  const chosen = list.filter((e) => G.evIds.has(e.id));
+  const rest = list.filter((e) => !G.evIds.has(e.id));
+  const n = chosen.length;
+  // 고른 행사: 행사마다 '이 행사에서 한 활동' (고른 학생 모두에게 같은 내용)
+  const chosenBox = n ? h('ul', { class: 'stack gap-1 grid-ev-chosen', 'aria-label': '이번 글에 넣을 행사' }, chosen.map((e) => h('li', { class: 'stack gap-1 grid-ev-on' },
+    h('div', { class: 'row-between' },
+      h('strong', { class: 'small' }, eventLabel(e)),
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: `gp-ev-out-${e.id}`, 'aria-label': `${eventLabel(e)} 빼기`, onclick: () => { pick(e.id, false); renderPanel(); document.getElementById('gp-ev-pick')?.querySelector('summary')?.focus(); } }, '빼기')),
+    h('textarea', {
+      class: 'textarea grid-ev-note', id: `gp-ev-note-${e.id}`, rows: '2', value: G.evNotes[e.id] || '',
+      'aria-label': `${eventLabel(e)}에서 한 활동`, placeholder: `${e.name}에서 한 활동 (고른 학생 공통). 예: 반 계주 선수로 뛰고 응원을 이끎.`,
+      oninput: (ev) => { G.evNotes[e.id] = ev.target.value; updateMakeButtons(); },
+    })))) : null;
+  // 고르기: 접을 수 있는 짧은 목록 + 찾기 (긴 목록이 패널을 덮지 않게)
+  const search = h('input', { class: 'input', type: 'search', id: 'gp-ev-search', placeholder: '행사 이름이나 날짜로 찾기', 'aria-label': '행사 찾기', value: G.evQuery || '' });
+  const items = rest.map((e) => h('li', { 'data-q': `${e.name} ${e.date || ''} ${eventLabel(e)}`.toLowerCase() },
+    h('label', { class: 'check-row', for: `gp-ev-${e.id}` },
+      h('input', { type: 'checkbox', id: `gp-ev-${e.id}`, checked: false, onchange: (ev) => { if (!ev.target.checked) return; pick(e.id, true); G.evPickOpen = true; renderPanel(); document.getElementById(`gp-ev-note-${e.id}`)?.focus(); } }),
+      h('span', {}, eventLabel(e)))));
+  const none = h('p', { class: 'hint', hidden: true }, '찾는 행사가 없습니다.');
+  const filter = () => {
+    const q = search.value.trim().toLowerCase();
+    G.evQuery = search.value;
+    let shown = 0;
+    for (const li of items) { const on = !q || li.dataset.q.includes(q); li.hidden = !on; if (on) shown += 1; }
+    none.hidden = shown > 0;
+  };
+  search.addEventListener('input', filter);
+  filter();
+  const open = G.evPickOpen ?? n === 0;
+  const picker = rest.length ? h('details', { id: 'gp-ev-pick', open, ontoggle: (ev) => { G.evPickOpen = ev.target.open; } },
+    h('summary', {}, n ? `행사 더 고르기 (${rest.length}개)` : `행사 고르기 (${rest.length}개)`),
+    h('div', { class: 'stack gap-1' }, rest.length > 6 ? search : null,
+      h('ul', { class: 'grid-ev-list', role: 'group', 'aria-label': '고를 수 있는 행사' }, items), none)) : null;
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-ev' },
-    h('div', { class: 'row-between' }, h('h3', { class: 'section-title', id: 'gp-ev' }, '행사 (이번 글에 넣을 것을 체크)'),
+    h('div', { class: 'row-between' }, h('h3', { class: 'section-title', id: 'gp-ev' }, n ? `행사 (${n}개 고름)` : '행사 (이번 글에 넣을 것을 고름)'),
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => showEvents() }, '행사 목록')),
-    list.length ? h('div', { class: 'stack gap-1 grid-ev-list', role: 'group', 'aria-labelledby': 'gp-ev' }, list.map((e) => h('div', { class: ['stack', 'gap-1', G.evIds.has(e.id) && 'grid-ev-on'] }, h('div', { class: 'row-between' },
-      h('label', { class: 'check-row', for: `gp-ev-${e.id}` },
-        h('input', { type: 'checkbox', id: `gp-ev-${e.id}`, checked: G.evIds.has(e.id), onchange: (ev) => { pick(e.id, ev.target.checked); renderPanel(); document.getElementById(`gp-ev-${e.id}`)?.focus(); } }),
-        h('span', {}, eventLabel(e))),
-      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${eventLabel(e)} 행사 지우기`, onclick: () => {
-        const before = schoolEvents();
-        writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id);
-        toast(`행사를 지웠습니다: ${eventLabel(e)}`, { action: '되돌리기', onAction: () => { writeSchoolEvents(before); renderPanel(); renderBar(); } });
-        renderPanel(); renderBar();
-      } }, '지우기')),
-      // 체크한 행사: 이 행사에서 한 활동 (고른 학생 모두에게 같은 내용)
-      G.evIds.has(e.id) ? h('textarea', {
-        class: 'textarea grid-ev-note', id: `gp-ev-note-${e.id}`, rows: '2', value: G.evNotes[e.id] || '',
-        'aria-label': `${eventLabel(e)}에서 한 활동`, placeholder: `${e.name}에서 한 활동 (고른 학생 공통). 예: 반 계주 선수로 뛰고 응원을 이끎.`,
-        oninput: (ev) => { G.evNotes[e.id] = ev.target.value; updateMakeButtons(); },
-      }) : null)))
+    list.length ? [chosenBox, picker]
       : h('p', { class: 'hint' }, '행사 목록이 없습니다. [행사 목록]에서 학교 행사를 한꺼번에 넣거나 아래에서 하나씩 더하세요.'),
     h('details', {}, h('summary', {}, '행사 하나 더하기'),
       h('div', { class: 'stack gap-1' }, h('div', { class: 'grid-2' }, field('행사 이름', nameIn), field('날짜 또는 기간', dateIn)), err,
@@ -1447,9 +1468,11 @@ function makeSelected() {
   if (!sel.length) { toast('고른 학생이 없습니다'); return; }
   const common = G.common; const withOwn = G.withOwn; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request;
   G.generated = new Set([...G.generated].filter((id) => !sel.some((r) => r.rec.id === id)));
+  // 같은 재료를 받은 학생끼리 글이 겹치지 않게 고른 순서대로 관점을 돌려 준다 (강조점만, 사실은 그대로)
+  const angleOf = new Map(sel.map((r, i) => [r.rec.id, angleFor(i)]));
   startJob({
     ids: sel.map((r) => r.rec.id), label: '초안 만들기',
-    makeRecord: (rec, row) => ({ ...rec, memo: memoFor(rec, row, common, withOwn), traits, targetBytes, achievement: stdText || rec.achievement || row?.cls?.achievement || '', achievementReached: !!(stdText || rec.achievement), events: pickedEvents(row), request }),
+    makeRecord: (rec, row) => ({ ...rec, memo: memoFor(rec, row, common, withOwn), traits, targetBytes, achievement: stdText || rec.achievement || row?.cls?.achievement || '', achievementReached: !!(stdText || rec.achievement), events: pickedEvents(row), request, angle: sel.length > 1 ? angleOf.get(rec.id) : '' }),
     onText: (rid, text) => {
       store.updateRecord(rid, { draft: text, candidates: [newCandidate(text)] });
       G.generated.add(rid);
