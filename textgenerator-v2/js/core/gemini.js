@@ -131,7 +131,7 @@ const LIST_TTL_MS = 10 * 60 * 1000;
 const AUTO_MODEL_COUNT = 3;
 // 글을 쓰지 않는 모델 (음성, 그림, 실시간, 임베딩, 화면 조작 등)
 const SKIP_MODEL = /(tts|image|imagen|veo|live|audio|embedding|computer|native|robotics|learnlm|aqa|transcribe|translate|decision)/i;
-/** 최신순 자동에서 한 번에 차례로 시도할 모델 수 */
+/** 자동 모드에서 한 번에 차례로 시도할 모델 수 */
 export const AUTO_TRY = 6;
 let listCache = { key: '', at: 0, names: null };
 let modelsListener = null;
@@ -183,25 +183,26 @@ export function modelVersion(name) {
   return v ? parseFloat(v[1]) : 0;
 }
 
-// 같은 버전 안의 순서: lite(빠르고 무료 한도가 큼) -> flash -> 이름 모를 새 모델 -> pro(느림)
+// 종류 순서: lite(무료 하루 한도가 가장 큼) -> flash -> 이름 모를 새 모델 -> pro(무료 키로는 대개 못 씀)
 const tierOf = (n) => (/lite/.test(n) ? 0 : /flash/.test(n) ? 1 : /pro/.test(n) ? 3 : 2);
 const unstable = (n) => (/(preview|-exp|experimental)/.test(n) ? 1 : 0);
 
 /**
- * 글쓰기에 쓸 수 있는 Gemini 모델을 최신순으로.
- * 높은 버전 먼저, 같은 버전이면 정식판 먼저, 그다음 lite -> flash -> 새 이름 -> pro.
- * 버전이 없는 -latest 별칭은 맨 뒤 (최신 모델이 모두 막혔을 때 이어 쓰는 용도).
+ * 글쓰기에 쓸 수 있는 Gemini 모델을 많이 쓸 수 있는 순서로.
+ * 종류가 먼저 (lite -> flash -> 새 이름 -> pro), 같은 종류면 정식판 먼저, 그다음 높은 버전 먼저.
+ * 버전이 없는 -latest 별칭은 맨 뒤 (다른 모델이 모두 막혔을 때 이어 쓰는 용도).
  */
 export function rankTextModels(names) {
   return [...new Set(names)]
     .filter((n) => /^gemini-/.test(n) && !SKIP_MODEL.test(n))
-    .sort((a, b) => (modelVersion(b) - modelVersion(a))
-      || (unstable(a) - unstable(b))
+    .sort((a, b) => ((modelVersion(a) ? 0 : 1) - (modelVersion(b) ? 0 : 1))
       || (tierOf(a) - tierOf(b))
+      || (unstable(a) - unstable(b))
+      || (modelVersion(b) - modelVersion(a))
       || b.localeCompare(a));
 }
 
-/** 최신순 자동 목록: 내 키로 쓸 수 있는 모델을 받아 앞에서 AUTO_TRY 개 */
+/** 자동 목록 (많이 쓸 수 있는 순서): 내 키로 쓸 수 있는 모델을 받아 앞에서 AUTO_TRY 개 */
 export async function latestModels({ apiKey, fetchImpl = globalThis.fetch, signal, skip = [] } = {}) {
   const no = new Set((Array.isArray(skip) ? skip : []).map(cleanModelName));
   return rankTextModels(await availableModels({ apiKey, fetchImpl, signal })).filter((m) => !no.has(m)).slice(0, AUTO_TRY);
@@ -214,9 +215,9 @@ const PROBE_PROMPT = { system: '아주 짧게 JSON 으로 답함.', user: '{"ok"
 const PROBE_STATUS = { paid: 'paid', 'quota-day': 'limited', 'quota-minute': 'limited', busy: 'busy', timeout: 'busy', parse: 'ok', blocked: 'ok' };
 
 /**
- * 내 키로 쓸 수 있는 모델 확인: 목록을 최신순으로 받아 앞에서 max 개에 아주 짧은 시험 요청을 보낸다 (학생 정보 없음).
+ * 내 키로 쓸 수 있는 모델 확인: 목록을 쓰는 순서(rankTextModels)로 받아 앞에서 max 개에 아주 짧은 시험 요청을 보낸다 (학생 정보 없음).
  * status: ok(쓸 수 있음) | paid(무료 키로는 못 씀) | limited(오늘·지금 한도를 다 씀) | busy(혼잡·시간초과) | error. 없어진 모델(404)은 뺀다.
- * 키가 틀리면 AiError('key') 를 던진다. 반환 { at, results: [{ model, status }] } (최신순)
+ * 키가 틀리면 AiError('key') 를 던진다. 반환 { at, results: [{ model, status }] } (쓰는 순서)
  */
 export async function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 12, concurrency = 4, timeoutMs = 20000, signal, now = Date.now } = {}) {
   const listed = rankTextModels(await listModels({ apiKey, fetchImpl, signal }));
@@ -244,7 +245,7 @@ export async function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 
   return { at: now(), results: out.filter(Boolean), listed };
 }
 
-/** 확인한 뒤에 새로 나온 글쓰기 모델 (지금 목록 names 가운데 지난 확인 때 없던 것, 최신순). 확인한 적 없으면 [] */
+/** 확인한 뒤에 새로 나온 글쓰기 모델 (지금 목록 names 가운데 지난 확인 때 없던 것, 쓰는 순서). 확인한 적 없으면 [] */
 export function newModelsSince(check, names) {
   if (!check) return [];
   const seen = new Set([...(Array.isArray(check.listed) ? check.listed : []), ...(Array.isArray(check.results) ? check.results.map((r) => r.model) : [])]);
@@ -265,7 +266,7 @@ export function modelChoices(results, current) {
   ];
 }
 
-/** 처음 고를 모델: 확인 결과 가운데 쓸 수 있는 것(ok, 한도만 찬 것, 혼잡) 최신순 */
+/** 처음 고를 모델: 확인 결과 가운데 쓸 수 있는 것(ok, 한도만 찬 것, 혼잡) 쓰는 순서 */
 export const defaultPick = (results) => (Array.isArray(results) ? results : []).filter((r) => ['ok', 'limited', 'busy'].includes(r.status)).map((r) => r.model);
 
 /** 지금 목록에서 없어진 모델을 빼고, 쓸 수 있는 모델로 채운 새 목록 */
@@ -315,7 +316,7 @@ async function tryModels(list, { apiKey, prompt, fetchImpl, timeoutMs, signal },
 
 /**
  * 모델 목록 순서대로 시도. quota-minute/quota-day/busy/model/timeout 오류면 다음 모델.
- * latest=true 면 설정 목록 대신 내 키로 쓸 수 있는 모델을 최신순으로(latestModels) 쓴다.
+ * latest=true 면 설정 목록 대신 내 키로 쓸 수 있는 모델을 많이 쓸 수 있는 순서로(latestModels) 쓴다.
  * 없어진 모델(404)이 있으면 쓸 수 있는 모델 목록을 받아 목록을 고치고(onModels, onModelsRepaired),
  * 아직 안 해 본 새 모델로 한 번 더 시도한다. autoModels=false 면 하지 않는다.
  * 다 실패하면 가장 쓸모 있는 AiError 를 던짐.
@@ -325,7 +326,7 @@ export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThi
   if (!apiKey || !String(apiKey).trim()) throw new AiError('key', 'API 키가 없음');
   let list = (Array.isArray(models) && models.length ? models : DEFAULT_MODELS).map(cleanModelName).filter(Boolean);
   if (typeof fetchImpl !== 'function') throw new AiError('network', 'fetch 를 쓸 수 없음');
-  // 최신순 자동: 설정 목록 대신 내 키로 쓸 수 있는 최신 모델부터. 목록을 못 받으면 설정 목록으로
+  // 자동: 설정 목록 대신 내 키로 쓸 수 있는 모델을 lite 부터. 목록을 못 받으면 설정 목록으로
   if (latest) {
     let auto = [];
     try { auto = await latestModels({ apiKey, fetchImpl, signal, skip }); } catch { /* 설정 목록으로 */ }

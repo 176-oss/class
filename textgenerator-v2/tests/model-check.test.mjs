@@ -30,7 +30,7 @@ test('classifyError: 한도가 0이면 무료로 못 쓰는 모델(paid), 하루
   assert.equal(classifyError(429, '{"error":{"message":"limit: 10"}}').kind, 'quota-minute');
 });
 
-test('probeModels: 최신순으로 시험해 쓸 수 있음·결제 필요·없어짐을 가림 (짧은 글만 보냄)', async () => {
+test('probeModels: 많이 쓸 수 있는 순서로 시험해 쓸 수 있음·결제 필요·없어짐을 가림 (짧은 글만 보냄)', async () => {
   assert.equal(typeof gem.probeModels, 'function');
   clearModelListCache();
   const { fetchImpl, calls } = fakeGoogle();
@@ -38,8 +38,8 @@ test('probeModels: 최신순으로 시험해 쓸 수 있음·결제 필요·없�
   assert.equal(r.at, 1000);
   assert.deepEqual(r.results, [
     { model: 'gemini-3.1-flash-lite', status: 'ok' },
-    { model: 'gemini-3.1-pro', status: 'paid' },
     { model: 'gemini-2.5-flash', status: 'ok' },
+    { model: 'gemini-3.1-pro', status: 'paid' },
     { model: 'gemini-2.5-pro', status: 'paid' },
     { model: 'gemini-flash-latest', status: 'ok' },
   ], '없어진 모델(404)은 빼고, 임베딩은 시험하지 않음');
@@ -55,13 +55,13 @@ test('probeModels: 하루 한도를 다 쓴 모델은 "오늘 한도 다 씀"(�
   clearModelListCache();
   const { fetchImpl } = fakeGoogle({ paid: [], gone: [], day: [/2\.5-flash/] });
   const r = await gem.probeModels({ apiKey: 'test-key-123456789012345', fetchImpl, max: 3 });
-  assert.deepEqual(r.results.map((x) => `${x.model}:${x.status}`), ['gemini-3.1-flash-lite:ok', 'gemini-3.1-pro:ok', 'gemini-2.5-flash:limited']);
+  assert.deepEqual(r.results.map((x) => `${x.model}:${x.status}`), ['gemini-3.1-flash-lite:ok', 'gemini-2.5-flash:limited', 'gemini-2.0-flash-old:ok']);
   clearModelListCache();
   const bad = async () => new Response('{"error":{"message":"API key not valid. Please pass a valid API key."}}', { status: 400 });
   await assert.rejects(gem.probeModels({ apiKey: 'test-key-123456789012345', fetchImpl: bad }), (e) => e.kind === 'key');
 });
 
-test('modelChoices: 지금 쓰는 모델은 그 순서대로 체크, 나머지는 최신순, 처음이면 쓸 수 있는 것만 체크', () => {
+test('modelChoices: 지금 쓰는 모델은 그 순서대로 체크, 나머지는 쓰는 순서, 처음이면 쓸 수 있는 것만 체크', () => {
   assert.equal(typeof gem.modelChoices, 'function');
   const results = [
     { model: 'gemini-3.1-flash-lite', status: 'ok' }, { model: 'gemini-3.1-pro', status: 'paid' },
@@ -79,14 +79,14 @@ test('callGemini 자동 모드: 결제 필요로 확인된 모델은 건너뜀, 
   const r = await callGemini({ apiKey: 'test-key-123456789012345', prompt: { system: '', user: 'x' }, fetchImpl, latest: true, skip: ['gemini-3.1-flash-lite', 'gemini-3.1-pro', 'gemini-2.5-flash'] });
   assert.equal(r.model, 'gemini-flash-latest', '건너뛴 모델과 결제 필요 모델 다음');
   const tried = calls.filter((c) => c.init.method === 'POST').map((c) => decodeURIComponent(c.url.match(/models\/([^:]+):/)[1]));
-  assert.deepEqual(tried, ['gemini-2.5-pro', 'gemini-2.0-flash-old', 'gemini-flash-latest']);
+  assert.deepEqual(tried, ['gemini-2.0-flash-old', 'gemini-2.5-pro', 'gemini-flash-latest']);
 });
 
-test('newModelsSince: 지난 확인 뒤에 나온 글쓰기 모델만, 최신순', async () => {
+test('newModelsSince: 지난 확인 뒤에 나온 글쓰기 모델만, 쓰는 순서대로', async () => {
   const { newModelsSince, rankTextModels } = await import('../js/core/gemini.js');
   const check = { at: 1, results: [{ model: 'gemini-3.1-flash-lite', status: 'ok' }], listed: ['gemini-3.1-flash-lite', 'gemini-3-flash', 'gemini-2.5-flash-lite'] };
   const now = ['gemini-3.1-flash-lite', 'gemini-3-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.8-flash-tts', 'gemini-transcribe-1', 'gemma-4-31b'];
-  assert.deepEqual(newModelsSince(check, now), ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(newModelsSince(check, now), ['gemini-3.8-flash', 'gemini-4-hydrogen']);
   assert.deepEqual(newModelsSince(null, now), []);
   assert.deepEqual(newModelsSince({ at: 1, results: [{ model: 'gemini-3-flash', status: 'ok' }] }, ['gemini-3-flash']), []);
   assert.ok(!rankTextModels(['gemini-decision-1', 'gemini-4-live-translate']).length);

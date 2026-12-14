@@ -296,11 +296,11 @@ function modelSection() {
   // 2. 쓰는 방식
   const modeSeg = seg({
     labelledby: 'model-mode-label',
-    options: [['auto', '최신 모델 자동 (권장)'], ['pick', '내가 고른 모델만']],
+    options: [['auto', '자동 (권장)'], ['pick', '내가 고른 모델만']],
     value: auto ? 'auto' : 'pick',
     onChange: (v) => {
       store.updateSettings({ modelsAuto: v === 'auto' });
-      toast(v === 'auto' ? '최신 Gemini 모델부터 자동으로 씁니다' : '아래에서 고른 모델만 위에서부터 씁니다');
+      toast(v === 'auto' ? '무료 한도가 큰 모델부터 자동으로 씁니다' : '아래에서 고른 모델만 위에서부터 씁니다');
       render();
     },
   });
@@ -366,7 +366,7 @@ function modelSection() {
     h('div', { class: 'field' }, h('span', { class: 'label', id: 'model-mode-label' }, '쓰는 방식'), modeSeg),
     auto
       ? h('div', { class: 'stack gap-1' },
-        h('p', { class: 'hint' }, `내 키로 쓸 수 있는 Gemini 모델을 받아 가장 새 버전부터 차례로 씁니다 (한 번에 6개까지). 새 모델이 나오면 저절로 따라가고, 한도 초과, 혼잡, 60초 안에 답이 없으면 다음 모델로 넘어갑니다.${count('paid') ? ' 확인에서 무료 키로는 못 쓴다고 나온 모델은 건너뜁니다.' : ''} 목록을 받지 못하면 아래 [내가 고른 모델만]의 목록을 씁니다.`),
+        h('p', { class: 'hint' }, `내 키로 쓸 수 있는 Gemini 모델을 받아 무료 한도가 큰 모델부터 차례로 씁니다 (lite → flash → 새 이름 → pro, 같은 종류면 새 버전 먼저, 한 번에 6개까지). 새 모델이 나오면 저절로 따라가고, 한도 초과, 혼잡, 60초 안에 답이 없으면 다음 모델로 넘어갑니다.${count('paid') ? ' 확인에서 무료 키로는 못 쓴다고 나온 모델은 건너뜁니다.' : ''} 목록을 받지 못하면 아래 [내가 고른 모델만]의 목록을 씁니다.`),
         h('div', { class: 'row' }, showOrder), order,
         results.length ? h('ul', { class: 'model-pick' }, results.map((r) => h('li', { class: 'row-between model-item' }, h('span', { class: 'num' }, r.model), statusBadge(r.status)))) : null)
       : h('div', { class: 'stack gap-1' },
