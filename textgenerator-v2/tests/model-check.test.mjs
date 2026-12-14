@@ -81,3 +81,28 @@ test('callGemini 자동 모드: 결제 필요로 확인된 모델은 건너뜀, 
   const tried = calls.filter((c) => c.init.method === 'POST').map((c) => decodeURIComponent(c.url.match(/models\/([^:]+):/)[1]));
   assert.deepEqual(tried, ['gemini-2.5-pro', 'gemini-2.0-flash-old', 'gemini-flash-latest']);
 });
+
+test('newModelsSince: 지난 확인 뒤에 나온 글쓰기 모델만, 최신순', async () => {
+  const { newModelsSince, rankTextModels } = await import('../js/core/gemini.js');
+  const check = { at: 1, results: [{ model: 'gemini-3.1-flash-lite', status: 'ok' }], listed: ['gemini-3.1-flash-lite', 'gemini-3-flash', 'gemini-2.5-flash-lite'] };
+  const now = ['gemini-3.1-flash-lite', 'gemini-3-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.8-flash-tts', 'gemini-transcribe-1', 'gemma-4-31b'];
+  assert.deepEqual(newModelsSince(check, now), ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(newModelsSince(null, now), []);
+  assert.deepEqual(newModelsSince({ at: 1, results: [{ model: 'gemini-3-flash', status: 'ok' }] }, ['gemini-3-flash']), []);
+  assert.ok(!rankTextModels(['gemini-decision-1', 'gemini-4-live-translate']).length);
+});
+
+test('probeModels: 목록 전체를 listed 로 남기고 앞 12개까지 확인', async () => {
+  const { probeModels } = await import('../js/core/gemini.js');
+  const names = Array.from({ length: 14 }, (_, i) => `gemini-${20 - i}-flash`);
+  let posts = 0;
+  const fetchImpl = async (url, init) => {
+    if (init.method === 'GET') return new Response(JSON.stringify({ models: names.map((n) => ({ name: `models/${n}`, supportedGenerationMethods: ['generateContent'] })) }));
+    posts++;
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }));
+  };
+  const r = await probeModels({ apiKey: 'k', fetchImpl });
+  assert.equal(posts, 12);
+  assert.equal(r.results.length, 12);
+  assert.equal(r.listed.length, 14);
+});

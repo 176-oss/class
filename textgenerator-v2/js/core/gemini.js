@@ -130,7 +130,7 @@ async function callOnce({ model, apiKey, prompt, fetchImpl, timeoutMs, signal })
 const LIST_TTL_MS = 10 * 60 * 1000;
 const AUTO_MODEL_COUNT = 3;
 // 글을 쓰지 않는 모델 (음성, 그림, 실시간, 임베딩, 화면 조작 등)
-const SKIP_MODEL = /(tts|image|imagen|veo|live|audio|embedding|computer|native|robotics|learnlm|aqa)/i;
+const SKIP_MODEL = /(tts|image|imagen|veo|live|audio|embedding|computer|native|robotics|learnlm|aqa|transcribe|translate|decision)/i;
 /** 최신순 자동에서 한 번에 차례로 시도할 모델 수 */
 export const AUTO_TRY = 6;
 let listCache = { key: '', at: 0, names: null };
@@ -218,8 +218,9 @@ const PROBE_STATUS = { paid: 'paid', 'quota-day': 'limited', 'quota-minute': 'li
  * status: ok(쓸 수 있음) | paid(무료 키로는 못 씀) | limited(오늘·지금 한도를 다 씀) | busy(혼잡·시간초과) | error. 없어진 모델(404)은 뺀다.
  * 키가 틀리면 AiError('key') 를 던진다. 반환 { at, results: [{ model, status }] } (최신순)
  */
-export async function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 8, concurrency = 4, timeoutMs = 20000, signal, now = Date.now } = {}) {
-  const names = rankTextModels(await listModels({ apiKey, fetchImpl, signal })).slice(0, max);
+export async function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 12, concurrency = 4, timeoutMs = 20000, signal, now = Date.now } = {}) {
+  const listed = rankTextModels(await listModels({ apiKey, fetchImpl, signal }));
+  const names = listed.slice(0, max);
   const out = new Array(names.length);
   let next = 0;
   let keyError = null;
@@ -240,8 +241,18 @@ export async function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, names.length) }, worker));
   if (keyError) throw keyError;
-  return { at: now(), results: out.filter(Boolean) };
+  return { at: now(), results: out.filter(Boolean), listed };
 }
+
+/** 확인한 뒤에 새로 나온 글쓰기 모델 (지금 목록 names 가운데 지난 확인 때 없던 것, 최신순). 확인한 적 없으면 [] */
+export function newModelsSince(check, names) {
+  if (!check) return [];
+  const seen = new Set([...(Array.isArray(check.listed) ? check.listed : []), ...(Array.isArray(check.results) ? check.results.map((r) => r.model) : [])]);
+  return rankTextModels(Array.isArray(names) ? names : []).filter((m) => !seen.has(m));
+}
+
+/** 내 키로 쓸 수 있는 모델 이름 (한동안 기억해 두고 다시 쓴다. 시험 요청 없음) */
+export const knownModels = ({ apiKey, fetchImpl = globalThis.fetch, signal } = {}) => availableModels({ apiKey, fetchImpl, signal });
 
 /** 확인 결과로 고를 목록 만들기: 지금 쓰는 모델(체크)을 그 순서대로, 나머지는 확인 결과 순서로 (체크 안 함) */
 export function modelChoices(results, current) {

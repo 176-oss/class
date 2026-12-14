@@ -5,7 +5,7 @@ import * as store from '../store.js';
 import { AREAS, AREA_LABELS, DEFAULT_LIMITS, DEFAULT_MODELS, recordKey, newRecord, deriveStatus } from '../core/model.js';
 import { charsForBytes } from '../core/bytes.js';
 import { DEFAULT_FORBIDDEN } from '../core/forbidden.js';
-import { latestModels, probeModels, modelChoices, defaultPick, paidModels } from '../core/gemini.js';
+import { latestModels, probeModels, modelChoices, defaultPick, paidModels, newModelsSince, knownModels } from '../core/gemini.js';
 
 const FAKE_DRIVE_FLAG = 'sgb-v2-dev-fake-drive';
 const CATEGORIES = ['교외 수상', '어학시험', '사교육', '부모 정보', '기관·상표명', '논문·출판', '지식재산권', '교외 활동', '기타'];
@@ -201,6 +201,22 @@ function limitSection() {
 // 내 키로 쓸 수 있는 모델 확인: 키를 저장하면 저절로 한 번, [다시 확인]으로 다시. 결과는 설정에 남겨 매번 요청하지 않는다
 let modelChecking = false;
 let modelCheckError = '';
+let newModels = []; // 지난 확인 뒤에 새로 나온 모델
+let newModelsFor = ''; // 어느 확인(at)을 기준으로 살폈는지 (설정을 열 때 한 번만 목록을 받는다)
+const STALE_DAYS = 30;
+const LIMITS_URL = 'https://aistudio.google.com/rate-limit';
+
+// 새 모델 살피기: 모델 목록만 받는다 (시험 요청 없음, 한도를 쓰지 않음)
+async function lookForNewModels() {
+  const key = store.getApiKey();
+  const check = S().modelCheck;
+  if (!key || !check || modelChecking || newModelsFor === `${check.at}`) return;
+  newModelsFor = `${check.at}`;
+  try {
+    const found = newModelsSince(check, await knownModels({ apiKey: key }));
+    if (found.join() !== newModels.join()) { newModels = found; render(); }
+  } catch { /* 목록을 못 받으면 조용히 넘어감 */ }
+}
 const MODEL_STATUS = {
   ok: ['쓸 수 있음', 'badge-done'],
   paid: ['무료 키로는 못 씀 (결제 필요)', 'badge-danger'],
@@ -224,6 +240,7 @@ async function runModelCheck() {
     const patch = { modelCheck: r };
     if (first && pick.length) patch.models = pick; // 처음 확인하면 쓸 수 있는 모델로 목록을 채움
     store.updateSettings(patch);
+    newModels = []; newModelsFor = `${r.at}`;
     const n = (s) => r.results.filter((x) => x.status === s).length;
     toast(`모델 확인: 쓸 수 있음 ${n('ok') + n('limited') + n('busy')}개${n('paid') ? `, 결제 필요 ${n('paid')}개` : ''}`);
   } catch (err) {
@@ -264,6 +281,15 @@ function modelSection() {
   const checkLine = modelChecking ? '내 키로 쓸 수 있는 모델을 확인하는 중입니다… (모델마다 아주 짧은 시험 요청 한 번, 몇 초 걸립니다)'
     : check ? `${new Date(check.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}에 확인: 쓸 수 있음 ${count('ok') + count('limited') + count('busy')}개${count('paid') ? `, 무료 키로는 못 씀 ${count('paid')}개` : ''}`
       : store.getApiKey() ? '아직 확인하지 않았습니다. [모델 확인]을 누르면 내 키로 쓸 수 있는 모델을 보여 줍니다.' : 'API 키를 저장하면 내 키로 쓸 수 있는 모델을 저절로 확인합니다.';
+  const days = check ? Math.floor((Date.now() - check.at) / 86400000) : 0;
+  const notice = !modelChecking && check && newModels.length
+    ? alertBox('warn', `${newModels.slice(0, 4).join(', ')}${newModels.length > 4 ? ` 외 ${newModels.length - 4}개` : ''}. [다시 확인]을 눌러 내 키로 쓸 수 있는지 살펴보세요.`, { title: '지난 확인 뒤에 새 모델이 나왔습니다', role: 'status' })
+    : !modelChecking && check && days >= STALE_DAYS
+      ? h('p', { class: 'hint', id: 'model-stale-notice' }, `마지막 확인이 ${days}일 전입니다. 구글이 모델이나 무료 한도를 바꿨을 수 있으니 [다시 확인]을 눌러 주세요.`)
+      : null;
+  const limitsLink = h('p', { class: 'hint' }, '모델마다 1분·하루에 쓸 수 있는 횟수는 ',
+    h('a', { href: LIMITS_URL, target: '_blank', rel: 'noopener noreferrer', id: 'model-limits-link' }, 'Google AI Studio의 비율 제한 화면'),
+    '에서 볼 수 있습니다. 무료 키는 한도가 0인 모델을 쓸 수 없습니다.');
   const checkBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'model-check-btn', disabled: modelChecking || !store.getApiKey(), onclick: runModelCheck },
     icon('spark'), modelChecking ? '확인 중' : (check ? '다시 확인' : '모델 확인'));
 
@@ -336,6 +362,7 @@ function modelSection() {
 
   return section('set-model-title', 'AI 모델과 일괄 간격',
     h('div', { class: 'row-between' }, h('p', { class: ['small', modelCheckError && 'text-danger'], role: 'status' }, modelCheckError || checkLine), checkBtn),
+    notice, limitsLink,
     h('div', { class: 'field' }, h('span', { class: 'label', id: 'model-mode-label' }, '쓰는 방식'), modeSeg),
     auto
       ? h('div', { class: 'stack gap-1' },
@@ -670,6 +697,7 @@ function render() {
     wipeSection(),
     devSection(),
     saveHost);
+  lookForNewModels();
   renderForbiddenOnly();
   renderSyncOnly();
   window.scrollTo(0, y);
@@ -678,6 +706,7 @@ function render() {
 export const settingsView = {
   mount(el, params, c) {
     ctx = c;
+    newModelsFor = ''; // 설정을 열 때마다 새 모델이 나왔는지 살핀다
     root = h('div', { class: 'view view-settings stack' });
     el.appendChild(root);
     render();
