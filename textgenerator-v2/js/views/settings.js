@@ -5,7 +5,7 @@ import * as store from '../store.js';
 import { AREAS, AREA_LABELS, DEFAULT_LIMITS, DEFAULT_MODELS, recordKey, newRecord, deriveStatus } from '../core/model.js';
 import { charsForBytes } from '../core/bytes.js';
 import { DEFAULT_FORBIDDEN } from '../core/forbidden.js';
-import { listModels, repairModels } from '../core/gemini.js';
+import { listModels, repairModels, latestModels } from '../core/gemini.js';
 
 const FAKE_DRIVE_FLAG = 'sgb-v2-dev-fake-drive';
 const CATEGORIES = ['교외 수상', '어학시험', '사교육', '부모 정보', '기관·상표명', '논문·출판', '지식재산권', '교외 활동', '기타'];
@@ -201,6 +201,15 @@ function modelSection() {
   const models = S().models || [];
   const setModels = (list, focusId) => { store.updateSettings({ models: list }); render(); if (focusId) document.getElementById(focusId)?.focus(); };
   const input = h('input', { class: 'input', type: 'text', id: 'model-new', autocomplete: 'off', spellcheck: 'false', placeholder: '예: gemini-2.5-flash' });
+  const conc = h('input', {
+    class: 'input', type: 'number', id: 'set-concurrency', min: '1', max: '40', value: String(S().batchConcurrency ?? 30),
+    onchange: (e) => {
+      const v = parseInt(e.target.value, 10);
+      if (!Number.isFinite(v) || v < 1 || v > 40) { e.target.setAttribute('aria-invalid', 'true'); toast('1에서 40 사이로 적어 주세요', { danger: true }); return; }
+      e.target.removeAttribute('aria-invalid');
+      store.updateSettings({ batchConcurrency: v });
+    },
+  });
   const interval = h('input', {
     class: 'input', type: 'number', id: 'set-interval', min: '1', max: '120', value: String(S().batchIntervalSec ?? 5),
     onchange: (e) => {
@@ -210,8 +219,41 @@ function modelSection() {
       store.updateSettings({ batchIntervalSec: v });
     },
   });
+  const auto = S().modelsAuto !== false;
+  const autoBox = h('input', {
+    type: 'checkbox', id: 'set-models-auto', checked: auto,
+    onchange: (e) => {
+      store.updateSettings({ modelsAuto: e.target.checked });
+      toast(e.target.checked ? '최신 Gemini 모델부터 자동으로 씁니다' : '아래 모델 목록 순서대로 씁니다');
+      render();
+      document.getElementById('set-models-auto')?.focus();
+    },
+  });
+  const order = h('ol', { class: 'small model-order', id: 'model-order', 'aria-live': 'polite' });
+  const showOrder = h('button', {
+    type: 'button', class: 'btn btn-secondary', id: 'model-order-btn',
+    onclick: async (e) => {
+      const key = store.getApiKey();
+      if (!key) { toast('먼저 API 키를 넣어 주세요', { danger: true }); return; }
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const list = await latestModels({ apiKey: key });
+        clear(order, list.length ? list.map((m) => h('li', { class: 'num' }, m)) : h('li', {}, '쓸 수 있는 글쓰기 모델을 찾지 못했습니다. 아래 목록을 씁니다.'));
+      } catch (err) {
+        toast(err?.userMessage || '모델 목록을 받지 못했습니다', { danger: true });
+      } finally {
+        btn.disabled = false;
+      }
+    },
+  }, icon('spark'), '지금 쓰는 순서 보기');
   return section('set-model-title', 'AI 모델과 일괄 간격',
-    h('p', { class: 'small' }, '위에서부터 차례로 씁니다. 한도 초과나 혼잡이면 다음 모델로 넘어갑니다. 구글이 없앤 모델을 만나면 내 키로 쓸 수 있는 모델로 목록을 저절로 고칩니다.'),
+    h('label', { class: 'row check-row', for: 'set-models-auto' }, autoBox, h('span', {}, '최신 Gemini 모델부터 자동으로 쓰기 (권장)')),
+    h('p', { class: 'hint' }, `켜면 내 키로 쓸 수 있는 Gemini 모델을 받아 가장 새 버전부터 차례로 씁니다 (한 번에 6개까지, 같은 버전은 정식판, lite, flash, pro 순). 새 모델이 나오면 저절로 따라가고, 한도 초과, 혼잡, 60초 안에 답이 없으면 다음 모델로 넘어갑니다. 목록을 받지 못하면 아래 목록을 씁니다.`),
+    auto ? h('div', { class: 'stack gap-1' }, h('div', { class: 'row' }, showOrder), order) : null,
+    h('p', { class: 'small' }, auto
+      ? '자동 목록을 받지 못할 때 쓰는 모델 (위에서부터 차례로):'
+      : '위에서부터 차례로 씁니다. 한도 초과, 혼잡, 시간초과면 다음 모델로 넘어갑니다. 구글이 없앤 모델을 만나면 내 키로 쓸 수 있는 모델로 목록을 저절로 고칩니다.'),
     h('ol', { class: 'model-list' }, models.map((m, i) => h('li', { class: 'row-between model-item' },
       h('span', { class: 'num' }, `${i + 1}. ${m}`),
       h('span', { class: 'row' },
@@ -250,7 +292,8 @@ function modelSection() {
           }
         },
       }, icon('spark'), '쓸 수 있는 모델 찾기')),
-    field('일괄 초안 간격 (초)', interval, '한 명을 만든 뒤 쉬는 시간입니다. 무료 키는 분당 요청 수가 적으니 5초 이상을 권합니다.'));
+    field('일괄 초안 동시에 보낼 학생 수', conc, '일괄 초안과 AI 점검을 이만큼 한꺼번에 보냅니다 (기본 30). 한도 초과·혼잡·시간초과로 잠시 안 된 학생은 다음 모델로 넘기고, 그래도 안 되면 20초 뒤 두 번까지 다시 합니다. 1로 하면 예전처럼 한 명씩 아래 간격을 두고 보냅니다.'),
+    field('한 명씩 보낼 때 간격 (초)', interval, '동시에 보낼 학생 수가 1일 때만 씁니다. 무료 키는 분당 요청 수가 적으니 5초 이상을 권합니다.'));
 }
 
 // ---------- 금지 표현 ----------

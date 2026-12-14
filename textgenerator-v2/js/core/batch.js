@@ -1,23 +1,32 @@
 // 일괄 초안 실행기. 순수 모듈 (sleep 주입 가능).
-// 하나씩 차례로 실행하고, 사이에 간격을 둔다. 멈춘 뒤 이어서 하면 남은 것부터.
+// concurrency=1 이면 하나씩 차례로, 사이에 간격을 둔다. concurrency>1 이면 그만큼 동시에 보낸다(간격 없음).
+// retries>0 이면 한도·혼잡·시간초과처럼 잠시 뒤 될 수 있는 실패를 모아 retryDelayMs 뒤에 다시 한다.
+// 멈춘 뒤 이어서 하면 남은 것부터.
 
 const STOP_KINDS = new Set(['quota-day', 'key']);
+/** 잠시 뒤 다시 하면 될 수 있는 실패 */
+export const RETRY_KINDS = new Set(['quota-minute', 'busy', 'timeout', 'network', 'model', 'parse']);
 
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
- * @param {{ targets: string[], run: (id: string) => Promise<any>, intervalMs?: number,
+ * @param {{ targets: string[], run: (id: string) => Promise<any>, intervalMs?: number, concurrency?: number,
+ *           retries?: number, retryDelayMs?: number,
  *           sleep?: (ms: number) => Promise<void>, onProgress?: (state) => void }} opts
  *  run 이 'skipped' 를 돌려주면 건너뜀으로 센다.
  *  run 이 quota-day(또는 key) AiError 를 던지면 자동으로 멈추고 state.stopReason 에 적는다.
  *  그 기록은 실패로 세지 않고, 이어서 하면 그 기록부터 다시 한다.
  */
-export function createBatch({ targets = [], run, intervalMs = 5000, sleep = defaultSleep, onProgress } = {}) {
-  const ids = [...targets];
+export function createBatch({ targets = [], run, intervalMs = 5000, concurrency = 1, retries = 0, retryDelayMs = 20000, sleep = defaultSleep, onProgress } = {}) {
+  const total = targets.length;
+  let queue = [...targets]; // 아직 시작하지 않은 것
+  let retryList = []; // 이번 판에 잠시 실패해 다음 판에 다시 할 것
+  let round = 0;
+  const width = Math.max(1, Math.floor(Number(concurrency) || 1));
   const state = {
-    total: ids.length,
+    total,
     done: 0,
     failed: [],
     skipped: 0,
@@ -26,65 +35,92 @@ export function createBatch({ targets = [], run, intervalMs = 5000, sleep = defa
     stopReason: null,
     stopMessage: '',
     current: null,
-    next: 0,
-    finished: ids.length === 0,
+    active: [], // 지금 보내는 중인 것 (동시 실행)
+    retrying: 0, // 다시 하려고 기다리는 수
+    next: 0, // 끝났거나 실패로 정해진 수 (다 하면 total)
+    finished: total === 0,
   };
   let stopRequested = false;
-  let wake = null;
+  let wakers = new Set();
   let loop = null;
 
+  const sync = () => {
+    state.next = total - queue.length - retryList.length - state.active.length;
+    state.retrying = retryList.length;
+    state.current = state.active[0] ?? null;
+  };
   const notify = () => {
+    sync();
     if (typeof onProgress === 'function') {
-      try { onProgress({ ...state, failed: [...state.failed] }); } catch { /* 화면 쪽 오류는 무시 */ }
+      try { onProgress({ ...state, failed: [...state.failed], active: [...state.active] }); } catch { /* 화면 쪽 오류는 무시 */ }
     }
   };
 
   function pause(ms) {
     if (!ms || ms <= 0) return Promise.resolve();
-    return Promise.race([
-      Promise.resolve(sleep(ms)),
-      new Promise((resolve) => { wake = resolve; }),
-    ]).finally(() => { wake = null; });
+    let wake;
+    const p = new Promise((resolve) => { wake = resolve; wakers.add(resolve); });
+    return Promise.race([Promise.resolve(sleep(ms)), p]).finally(() => { wakers.delete(wake); });
+  }
+
+  async function one(id) {
+    state.active.push(id);
+    notify();
+    try {
+      const r = await run(id);
+      if (r === 'skipped') state.skipped += 1;
+      else state.done += 1;
+    } catch (err) {
+      const kind = err && err.kind;
+      const message = (err && (err.userMessage || err.message)) || String(err);
+      if (STOP_KINDS.has(kind)) {
+        if (!stopRequested) { state.stopReason = kind; state.stopMessage = message; }
+        stopRequested = true;
+        queue.unshift(id); // 이 기록은 다음에 다시
+      } else if (round < retries && RETRY_KINDS.has(kind)) {
+        retryList.push(id);
+      } else {
+        state.failed.push({ id, message });
+      }
+    } finally {
+      state.active.splice(state.active.indexOf(id), 1);
+      notify();
+    }
+  }
+
+  async function worker(index) {
+    let first = true;
+    while (queue.length && !stopRequested) {
+      if (!first && width === 1) {
+        await pause(intervalMs);
+        if (stopRequested) break;
+      }
+      first = false;
+      await one(queue.shift());
+    }
+    void index;
   }
 
   async function runLoop() {
     state.running = true;
     state.stoppedAt = null;
     notify();
-    let first = true;
-    while (state.next < ids.length) {
-      if (!first) {
-        await pause(intervalMs);
-      }
-      if (stopRequested) break;
-      first = false;
-      const id = ids[state.next];
-      state.current = id;
+    for (;;) {
+      await Promise.all(Array.from({ length: Math.min(width, Math.max(1, queue.length)) }, (_, i) => worker(i)));
+      if (stopRequested || !retryList.length) break;
+      // 잠시 실패한 것을 모아 한 번 더
       notify();
-      try {
-        const r = await run(id);
-        if (r === 'skipped') state.skipped += 1;
-        else state.done += 1;
-        state.next += 1;
-      } catch (err) {
-        const kind = err && err.kind;
-        if (STOP_KINDS.has(kind)) {
-          state.stopReason = kind;
-          state.stopMessage = err.userMessage || err.message || '';
-          stopRequested = true;
-          state.current = null;
-          break; // 이 기록은 다음에 다시
-        }
-        state.failed.push({ id, message: (err && (err.userMessage || err.message)) || String(err) });
-        state.next += 1;
-      }
-      state.current = null;
-      notify();
+      await pause(retryDelayMs);
       if (stopRequested) break;
+      round += 1;
+      queue = [...queue, ...retryList];
+      retryList = [];
     }
+    // 멈췄으면 다시 할 것을 남은 목록 앞에 두어 이어서 하면 먼저 한다
+    if (retryList.length) { queue = [...retryList, ...queue]; retryList = []; }
     state.running = false;
-    state.current = null;
-    if (state.next >= ids.length) {
+    sync();
+    if (!queue.length) {
       state.finished = true;
       state.stoppedAt = null;
     } else {
@@ -112,7 +148,7 @@ export function createBatch({ targets = [], run, intervalMs = 5000, sleep = defa
     },
     stop() {
       stopRequested = true;
-      if (wake) wake();
+      for (const w of [...wakers]) w();
       return loop || Promise.resolve();
     },
     resume() {

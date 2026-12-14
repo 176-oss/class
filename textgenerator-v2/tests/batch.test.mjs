@@ -138,3 +138,67 @@ test('pickBatchTargets: done 제외, unwritten 과 selected', () => {
   assert.deepEqual(pickBatchTargets(records, { mode: 'selected', selectedIds: ['2', '3', '4', '7', 'x'] }), ['3', '4']);
   assert.deepEqual(pickBatchTargets([], { mode: 'unwritten' }), []);
 });
+
+test('batch: concurrency 만큼 동시에, 간격 없이', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const { sleeps, sleep } = recorder();
+  const b = createBatch({
+    targets: Array.from({ length: 12 }, (_, i) => `s${i}`),
+    concurrency: 5, intervalMs: 5000, sleep,
+    run: async () => { active += 1; maxActive = Math.max(maxActive, active); await new Promise((r) => setTimeout(r, 5)); active -= 1; },
+  });
+  await b.start();
+  assert.equal(maxActive, 5);
+  assert.deepEqual(sleeps, []);
+  assert.equal(b.state.done, 12);
+  assert.equal(b.state.finished, true);
+  assert.equal(b.state.next, 12);
+});
+
+test('batch: 잠시 실패(한도·시간초과)는 모아서 기다린 뒤 다시, 다시 해도 안 되면 실패', async () => {
+  const tries = {};
+  const { sleeps, sleep } = recorder();
+  const b = createBatch({
+    targets: ['a', 'b', 'c', 'd'],
+    concurrency: 4, retries: 2, retryDelayMs: 20000, sleep,
+    run: async (id) => {
+      tries[id] = (tries[id] || 0) + 1;
+      if (id === 'b' && tries.b === 1) throw new AiError('quota-minute', 'PerMinute');
+      if (id === 'c' && tries.c <= 2) throw new AiError('timeout', 'slow');
+      if (id === 'd') throw new AiError('busy', 'overloaded');
+    },
+  });
+  await b.start();
+  assert.deepEqual(tries, { a: 1, b: 2, c: 3, d: 3 });
+  assert.deepEqual(sleeps, [20000, 20000]);
+  assert.equal(b.state.done, 3);
+  assert.equal(b.state.failed.length, 1);
+  assert.equal(b.state.failed[0].id, 'd');
+  assert.equal(b.state.finished, true);
+});
+
+test('batch: 동시 실행 중 quota-day 면 멈추고, 이어서 하면 못 한 것부터', async () => {
+  let dayLeft = false;
+  const seen = [];
+  const b = createBatch({
+    targets: ['a', 'b', 'c', 'd', 'e'],
+    concurrency: 2, retries: 1, sleep: async () => {},
+    run: async (id) => {
+      seen.push(id);
+      await new Promise((r) => setTimeout(r, id === 'a' ? 10 : 2));
+      if (id === 'b' && !dayLeft) throw new AiError('quota-day', 'PerDay');
+    },
+  });
+  await b.start();
+  assert.equal(b.state.stopReason, 'quota-day');
+  assert.equal(b.state.running, false);
+  assert.ok(!b.state.finished);
+  const before = b.state.done;
+  dayLeft = true;
+  await b.resume();
+  assert.equal(b.state.finished, true);
+  assert.equal(b.state.done, 5);
+  assert.ok(before < 5);
+  assert.equal(seen.filter((x) => x === 'b').length, 2);
+});
