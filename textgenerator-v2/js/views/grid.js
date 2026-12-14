@@ -11,7 +11,7 @@ import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
 import { writeBatch, groupsForCheck } from '../core/handoff.js';
 import { checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList, parseEventSheet, pickEventSheet, matchStudent } from '../core/grid.js';
-import { readSheetFile, readSheetBook } from '../xlsx-io.js';
+import { readSheetBook } from '../xlsx-io.js';
 
 const G = {
   area: null,
@@ -907,9 +907,8 @@ function updateMakeButtons() {
   });
 }
 
-// 행사 목록 가져오기: 붙여넣기 또는 엑셀·CSV. 지금 목록에 더한다 (같은 행사는 한 번)
-// 붙여넣기는 행사명과 날짜의 순서·날짜 꼴이 달라도 읽는다. 파일은 시트를 고르고, 학교 안내 시트처럼
-// '날짜'·'활동내용' 머리글이 있으면 그 칸만 읽으며 학년으로 거를 수 있다.
+// 행사 목록 창 하나: 위에는 등록된 목록(찾기·고치기·지우기), 아래에는 '행사 더하기'(붙여넣기·엑셀 파일·하나씩).
+// 같은 행사는 한 번만 넣고, 넣은 행사는 목록에서 노란 줄로 보이며, 넣기·고치기·지우기는 창 안에서 되돌린다.
 function gradeGuess() {
   const count = new Map();
   for (const c of classesForArea()) for (const st of store.studentsOf(c)) {
@@ -919,148 +918,263 @@ function gradeGuess() {
   return [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 }
 
-function importEvents() {
-  const year = store.state.settings?.schoolYear;
-  const ta = h('textarea', { class: 'textarea', id: 'ev-import', rows: '8', placeholder: '체육대회 5/14\n5월 14일(목) 체육대회\n진로의 날(2026.6.3)\n수학여행\t2026.09.22.~09.23.' });
-  const note = h('div', { class: 'stack gap-1', role: 'status' });
-  const fileBox = h('div', { class: 'stack gap-1' });
-  let dlg = null;
-  let book = null; // { names, rows }
-  function save(r, how) {
-    if (!r.events.length) { clear(note, alertBox('warn', h('div', {}, '읽은 행사가 없습니다. 한 줄에 행사명과 날짜를 적어 주세요.', r.errors.length ? h('ul', {}, r.errors.slice(0, 5).map((x) => h('li', {}, x))) : null))); return; }
-    const cur = schoolEvents();
-    const have = new Set(cur.map((e) => `${e.name}|${e.date}`));
-    const added = r.events.filter((e) => !have.has(`${e.name}|${e.date}`));
-    let list = cur;
-    for (const e of added) list = saveEvent(list, { id: newEventId(), ...e });
-    writeSchoolEvents(list);
-    toast(`${how} 행사 ${added.length}개를 더했습니다${r.events.length - added.length ? ` (이미 있는 ${r.events.length - added.length}개 빼고)` : ''}${r.errors.length ? `. 읽지 못한 줄 ${r.errors.length}개` : ''}`);
-    dlg?.close(true);
-    if (G.panel) renderPanel();
-    renderBar();
-  }
-  // 파일: 시트·학년을 고르면 바로 미리 보기, [이 행사 넣기]로 저장
-  function showFile() {
-    const sheetSel = h('select', { class: 'select', id: 'ev-sheet' }, book.names.map((n) => h('option', { value: n }, n)));
-    sheetSel.value = pickEventSheet(book.names, G.area);
-    const gradeSel = h('select', { class: 'select', id: 'ev-grade' },
-      h('option', { value: '' }, '모든 학년'), [1, 2, 3, 4, 5, 6].map((g) => h('option', { value: String(g) }, `${g}학년`)));
-    gradeSel.value = String(gradeGuess());
-    const preview = h('div', { class: 'stack gap-1', 'aria-live': 'polite' });
-    let result = null;
-    const run = () => {
-      result = parseEventSheet(book.rows(sheetSel.value), { year, grade: Number(gradeSel.value) || null });
-      const c = result.columns;
-      clear(preview,
-        h('p', { class: 'small' }, c
-          ? `'${sheetSel.value}' 시트 ${c.header}행 머리글에서 날짜 ${c.date}열, 행사 ${c.name}열${c.grade ? `, 학년 ${c.grade}열` : ''}을 읽었습니다.`
-          : `'${sheetSel.value}' 시트에 '날짜'·'내용' 머리글이 없어 줄마다 행사명과 날짜를 찾았습니다.`),
-        h('p', {}, h('strong', {}, `행사 ${result.events.length}개`),
-          result.skippedGrade ? ` · 학년이 달라 뺀 것 ${result.skippedGrade}개` : '',
-          result.errors.length ? ` · 읽지 못한 줄 ${result.errors.length}개` : ''),
-        result.events.length ? h('ul', { class: 'small ev-preview' }, result.events.slice(0, 8).map((e) => h('li', {}, `${e.date} ${e.name}`)),
-          result.events.length > 8 ? h('li', { class: 'muted' }, `… 외 ${result.events.length - 8}개`) : null) : null,
-        result.errors.length ? h('ul', { class: 'issue-list' }, result.errors.slice(0, 3).map((x) => h('li', { class: 'is-warn' }, x))) : null,
-        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', id: 'ev-file-save', disabled: !result.events.length, onclick: () => save(result, '파일에서') }, icon('plus'), `이 행사 ${result.events.length}개 넣기`)));
-    };
-    sheetSel.addEventListener('change', run);
-    gradeSel.addEventListener('change', run);
-    clear(fileBox,
-      h('div', { class: 'row align-end' }, book.names.length > 1 ? field('시트', sheetSel) : null, field('학년', gradeSel)),
-      preview);
-    run();
-    sheetSel.focus();
-  }
-  const fileIn = h('input', { type: 'file', accept: '.xlsx,.xls,.csv', hidden: true, 'aria-label': '행사 목록 파일', onchange: async () => {
-    const f = fileIn.files?.[0]; fileIn.value = '';
-    if (!f) return;
-    clear(note);
-    try { book = await readSheetBook(f); showFile(); } catch (e) { clear(note, alertBox('danger', e?.message || '파일을 읽지 못했습니다. 엑셀(.xlsx) 또는 CSV인지 확인해 주세요.')); }
-  } });
-  dlg = openDialog({
-    title: `${AREA_LABELS[G.area]} 행사 목록 가져오기`,
-    body: [
-      h('p', { class: 'small' }, '한 줄에 행사 하나씩 붙여 넣습니다. 행사명과 날짜의 순서는 상관없고, 날짜는 5/14, 5.14., 5월 14일(목), 2026-05-14처럼 적어도 됩니다 (기간은 5/14~5/15, 5월 14일~15일). 학년도의 1~2월은 다음 해로 봅니다. 저장할 때 2026.05.14. 꼴로 맞추고, 모든 반이 이 목록을 함께 씁니다.'),
-      field('붙여넣기', ta), note,
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary', onclick: () => fileIn.click() }, icon('upload'), '엑셀·CSV 파일에서 가져오기'), fileIn),
-      h('p', { class: 'hint' }, '학교에서 나눠 준 생기부 안내 엑셀도 그대로 올릴 수 있습니다. 시트(예: 자율, 진로)와 학년을 고르면 날짜·활동내용 칸을 찾아 읽습니다.'),
-      fileBox,
-    ],
-    actions: [
-      { label: '취소', variant: 'secondary', value: false },
-      { label: '붙여넣은 목록 저장', variant: 'primary', value: 'paste' },
-    ],
-    beforeClose: (v) => { if (v !== 'paste') return true; save(parseEventList(ta.value, year), '붙여넣은'); return false; },
-  });
-  setTimeout(() => ta.focus(), 0);
-}
-
 function eventBar() {
   if (!EVENT_AREAS.includes(G.area)) return null;
   const n = schoolEvents().length;
   return h('div', { class: 'row grid-events' },
-    h('span', { class: 'small' }, n ? `${AREA_LABELS[G.area]} 행사 목록 ${n}개` : `${AREA_LABELS[G.area]} 행사 목록이 없습니다`),
-    n ? h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: showEvents }, icon('file'), '행사 목록 보기') : null,
-    h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: importEvents }, icon('upload'), '행사 목록 가져오기'),
+    h('span', { class: 'small' }, n ? `${AREA_LABELS[G.area]} 행사 ${n}개` : `${AREA_LABELS[G.area]} 행사 목록이 없습니다`),
+    h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'ev-open', onclick: () => showEvents() }, icon('file'), '행사 목록'),
     h('span', { class: 'small muted' }, '학생을 체크하면 패널에서 쓸 행사를 고릅니다.'));
 }
 
-// 등록된 학교 행사 목록 보기: 날짜순 표, 행사 찾기, 하나씩 또는 모두 지우기(되돌리기 있음)
+const evKey = (e) => `${e.name}|${e.date}`;
+
 function showEvents() {
-  let query = '';
-  const listHost = h('div', { class: 'stack gap-1' });
   const label = AREA_LABELS[G.area];
-  const afterChange = () => { renderList(); renderBar(); if (G.panel) renderPanel(); };
-  // 지운 뒤 되돌리기: 열린 창 바깥(토스트)은 누를 수 없어 창 안에 둔다
-  let undo = null; // { before, msg }
-  const removeAll = (before, msg) => { undo = { before, msg }; };
+  const year = store.state.settings?.schoolYear;
+  const listHost = h('div', { class: 'stack gap-1' });
+  let query = '';
+  let undo = null; // { before, msg }: 열린 창 바깥(토스트)은 누를 수 없어 창 안에 둔다
+  const fresh = new Set(); // 이 창에서 방금 넣은 행사 (노란 줄)
+  let editId = null;
+  let editError = '';
+  let editDraft = null; // 오류가 나도 적던 글을 지킨다
+  const afterChange = () => { renderList(); renderBar(); if (G.panel) renderPanel(); updateAdd(); };
+
+  // ---------- 목록 ----------
+  function saveEdit(e, dateIn, nameIn) {
+    const name = nameIn.value.replace(/\s+/g, ' ').trim();
+    const d = formatEventDate(dateIn.value, year);
+    editDraft = { date: dateIn.value, name: nameIn.value };
+    if (!name) { editError = '행사 이름을 적어 주세요.'; renderList(); return; }
+    if (!d.ok) { editError = d.error; renderList(); return; }
+    const before = schoolEvents();
+    if (before.some((x) => x.id !== e.id && x.name === name && x.date === d.value)) { editError = '같은 행사가 이미 있습니다.'; renderList(); return; }
+    editId = null; editError = ''; editDraft = null;
+    if (name !== e.name || d.value !== e.date) {
+      writeSchoolEvents(saveEvent(before, { id: e.id, name, date: d.value }));
+      undo = { before, msg: `행사를 고쳤습니다: ${eventLabel({ name, date: d.value })}` };
+    }
+    afterChange();
+    document.querySelector(`[data-ev-edit="${e.id}"]`)?.focus();
+  }
+  function editRow(e) {
+    const dateIn = h('input', { class: 'input', id: 'ev-edit-date', value: editDraft?.date ?? e.date, 'aria-label': '날짜', autocomplete: 'off' });
+    const nameIn = h('input', { class: 'input', id: 'ev-edit-name', value: editDraft?.name ?? e.name, 'aria-label': '행사 이름', maxlength: '60', autocomplete: 'off' });
+    const cancel = () => { editId = null; editError = ''; editDraft = null; renderList(); document.querySelector(`[data-ev-edit="${e.id}"]`)?.focus(); };
+    const onKey = (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); saveEdit(e, dateIn, nameIn); }
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancel(); }
+    };
+    dateIn.addEventListener('keydown', onKey);
+    nameIn.addEventListener('keydown', onKey);
+    setTimeout(() => nameIn.focus(), 0);
+    return h('tr', { class: 'ev-editing' },
+      h('td', {}, dateIn),
+      h('td', {}, nameIn, editError ? h('div', { class: 'small text-danger', role: 'alert' }, editError) : null),
+      h('td', { class: 'nowrap' },
+        h('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'ev-edit-save', onclick: () => saveEdit(e, dateIn, nameIn) }, '저장'),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: cancel }, '취소')));
+  }
+  function viewRow(e) {
+    return h('tr', { class: fresh.has(e.id) ? 'ev-new' : null },
+      h('td', { class: 'nowrap' }, e.date),
+      h('td', {}, e.name),
+      h('td', { class: 'nowrap' },
+        h('button', { type: 'button', class: 'icon-btn', 'data-ev-edit': e.id, title: '고치기', 'aria-label': `${eventLabel(e)} 고치기`, onclick: () => { editId = e.id; editError = ''; editDraft = null; renderList(); } }, icon('edit')),
+        h('button', { type: 'button', class: 'icon-btn', title: '지우기', 'aria-label': `${eventLabel(e)} 지우기`, onclick: () => {
+          const before = schoolEvents();
+          writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id);
+          undo = { before, msg: `행사를 지웠습니다: ${eventLabel(e)}` };
+          afterChange();
+          document.getElementById('ev-search')?.focus();
+        } }, icon('trash'))));
+  }
   function renderList() {
     const all = schoolEvents();
     const q = query.trim();
     const shown = q ? all.filter((e) => `${e.date} ${e.name}`.includes(q)) : all;
     clear(listHost,
       undo ? h('div', { class: 'row-between ev-undo', role: 'status' }, h('span', { class: 'small' }, undo.msg),
-        h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'ev-undo', onclick: () => { writeSchoolEvents(undo.before); undo = null; afterChange(); } }, '되돌리기')) : null,
-      h('div', { class: 'row-between' },
-        h('span', { class: 'small' }, q ? `${all.length}개 중 ${shown.length}개` : `${label} 행사 ${all.length}개 (날짜순)`),
-        all.length && !q ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: 'ev-clear-all', onclick: () => {
-          const before = all;
-          writeSchoolEvents([]); G.evIds.clear();
-          removeAll(before, `${label} 행사 ${before.length}개를 모두 지웠습니다`);
+        h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'ev-undo', onclick: () => { writeSchoolEvents(undo.before); undo = null; fresh.clear(); afterChange(); } }, '되돌리기')) : null,
+      all.length ? h('div', { class: 'row-between' }, search,
+        q ? null : h('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: 'ev-clear-all', onclick: () => {
+          const before = schoolEvents();
+          writeSchoolEvents([]); G.evIds.clear(); fresh.clear();
+          undo = { before, msg: `${label} 행사 ${before.length}개를 모두 지웠습니다` };
           afterChange();
-        } }, icon('trash'), '모두 지우기') : null),
+        } }, icon('trash'), '모두 지우기')) : null,
       shown.length
         ? h('div', { class: 'table-wrap ev-table-wrap' }, h('table', { class: 'table ev-table' },
-          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, '날짜'), h('th', { scope: 'col' }, '행사'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, '지우기')))),
-          h('tbody', {}, shown.map((e) => h('tr', {},
-            h('td', { class: 'nowrap' }, e.date),
-            h('td', {}, e.name),
-            h('td', {}, h('button', { type: 'button', class: 'icon-btn', 'aria-label': `${eventLabel(e)} 지우기`, onclick: () => {
-              const before = schoolEvents();
-              writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id);
-              removeAll(before, `행사를 지웠습니다: ${eventLabel(e)}`);
-              afterChange();
-              document.getElementById('ev-search')?.focus();
-            } }, icon('trash'))))))))
-        : h('p', { class: 'small muted' }, all.length ? '찾는 행사가 없습니다.' : '등록된 행사가 없습니다. [행사 목록 가져오기]로 넣어 주세요.'));
+          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, '날짜'), h('th', { scope: 'col' }, '행사'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, '고치기·지우기')))),
+          h('tbody', {}, shown.map((e) => (e.id === editId ? editRow(e) : viewRow(e))))))
+        : h('p', { class: 'small muted' }, all.length ? '찾는 행사가 없습니다.' : '아직 등록된 행사가 없습니다. 아래 \'행사 더하기\'로 넣어 주세요.'),
+      all.length ? h('p', { class: 'small muted ev-count' }, `${q ? `${all.length}개 중 ${shown.length}개` : `${label} 행사 ${all.length}개 (날짜순)`}${fresh.size ? ' · 노란 줄은 방금 넣은 행사' : ''}`) : null);
+    const first = listHost.querySelector('tr.ev-new');
+    if (first) setTimeout(() => first.scrollIntoView({ block: 'nearest' }), 0);
   }
-  const search = h('input', { class: 'input', type: 'search', id: 'ev-search', autocomplete: 'off', placeholder: '행사 이름이나 날짜로 찾기 (예: 체험, 2026.05)', oninput: (e) => { query = e.target.value; renderList(); } });
+  const search = h('input', { class: 'input ev-search', type: 'search', id: 'ev-search', autocomplete: 'off', 'aria-label': '행사 찾기', placeholder: '행사 이름이나 날짜로 찾기 (예: 체험, 2026.05)', oninput: (e) => { query = e.target.value; renderList(); } });
+
+  // ---------- 행사 더하기 ----------
+  let mode = 'paste';
+  let pending = { events: [], errors: [] }; // 지금 방식으로 넣을 행사
+  const splitNew = (events) => {
+    const have = new Set(schoolEvents().map(evKey));
+    return { add: events.filter((e) => !have.has(evKey(e))), dup: events.filter((e) => have.has(evKey(e))) };
+  };
+  function addEvents(events, how) {
+    const before = schoolEvents();
+    const { add, dup } = splitNew(events);
+    if (!add.length) return 0;
+    let list = before;
+    fresh.clear();
+    for (const e of add) { const id = newEventId(); fresh.add(id); list = saveEvent(list, { id, name: e.name, date: e.date }); }
+    writeSchoolEvents(list);
+    undo = { before, msg: `${how ? `${how} ` : ''}행사 ${add.length}개를 넣었습니다${dup.length ? ` (이미 있는 ${dup.length}개 빼고)` : ''}` };
+    query = ''; search.value = '';
+    afterChange();
+    return add.length;
+  }
+  const previewList = (events) => {
+    const { add, dup } = splitNew(events);
+    const lines = [...add.map((e) => h('li', {}, `${e.date} ${e.name}`)), ...dup.map((e) => h('li', { class: 'muted' }, `${e.date} ${e.name} — 이미 있음`))];
+    return lines.length ? h('ul', { class: 'small ev-preview' }, lines.slice(0, 8), lines.length > 8 ? h('li', { class: 'muted' }, `… 외 ${lines.length - 8}개`) : null) : null;
+  };
+  const addBtn = h('button', { type: 'button', class: 'btn btn-primary', id: 'ev-add', onclick: () => doAdd() }, icon('plus'), h('span', {}, '목록에 넣기'));
+  function updateAdd() {
+    const n = mode === 'one' ? null : splitNew(pending.events).add.length;
+    addBtn.lastChild.textContent = n === null ? '목록에 넣기' : `새 행사 ${n}개 목록에 넣기`;
+    addBtn.disabled = n === 0;
+    if (mode === 'paste') renderPaste();
+    if (mode === 'file' && book) renderFile();
+  }
+
+  // 붙여넣기: 적는 동안 바로 미리 보기
+  const ta = h('textarea', { class: 'textarea', id: 'ev-import', rows: '4', placeholder: '체육대회 5/14\n5월 14일(목) 체육대회\n진로의 날(2026.6.3)\n수학여행\t2026.09.22.~09.23.' });
+  const pastePv = h('div', { class: 'stack gap-1', 'aria-live': 'polite' });
+  let pasteTimer = 0;
+  function renderPaste() {
+    pending = ta.value.trim() ? parseEventList(ta.value, year) : { events: [], errors: [] };
+    const n = splitNew(pending.events).add.length;
+    addBtn.lastChild.textContent = `새 행사 ${n}개 목록에 넣기`;
+    addBtn.disabled = !n;
+    clear(pastePv, previewList(pending.events),
+      pending.errors.length ? h('ul', { class: 'issue-list' }, pending.errors.slice(0, 3).map((x) => h('li', { class: 'is-warn' }, x)), pending.errors.length > 3 ? h('li', { class: 'is-warn' }, `… 외 ${pending.errors.length - 3}줄`) : null) : null);
+  }
+  ta.addEventListener('input', () => { clearTimeout(pasteTimer); pasteTimer = setTimeout(renderPaste, 150); });
+  const pastePanel = h('div', { class: 'stack gap-1' },
+    h('p', { class: 'small' }, '한 줄에 행사 하나. 행사명과 날짜의 순서, 날짜 꼴은 상관없습니다 (5/14 체육대회, 체육대회 5월 14일(목), 5/14~5/15). 학년도의 1~2월은 다음 해로 봅니다.'),
+    field('붙여넣기', ta), pastePv);
+
+  // 엑셀 파일: 시트·학년을 고르면 바로 미리 보기
+  let book = null; // { names, rows, file }
+  const fileNote = h('div', { class: 'stack gap-1', role: 'status' });
+  const fileBody = h('div', { class: 'stack gap-1', 'aria-live': 'polite' });
+  const sheetSel = h('select', { class: 'select', id: 'ev-sheet', onchange: () => renderFile() });
+  const gradeSel = h('select', { class: 'select', id: 'ev-grade', onchange: () => renderFile() },
+    h('option', { value: '' }, '모든 학년'), [1, 2, 3, 4, 5, 6].map((g) => h('option', { value: String(g) }, `${g}학년`)));
+  gradeSel.value = String(gradeGuess());
+  function renderFile() {
+    const r = parseEventSheet(book.rows(sheetSel.value), { year, grade: Number(gradeSel.value) || null });
+    pending = r;
+    const { add, dup } = splitNew(r.events);
+    addBtn.lastChild.textContent = `새 행사 ${add.length}개 목록에 넣기`;
+    addBtn.disabled = !add.length;
+    const c = r.columns;
+    clear(fileBody,
+      h('div', { class: 'row align-end' }, book.names.length > 1 ? field('시트', sheetSel) : null, field('학년', gradeSel)),
+      h('p', { class: 'small' }, c
+        ? `'${sheetSel.value}' 시트 ${c.header}행 머리글에서 날짜 ${c.date}열, 행사 ${c.name}열${c.grade ? `, 학년 ${c.grade}열` : ''}을 읽었습니다.`
+        : `'${sheetSel.value}' 시트에 '날짜'·'내용' 머리글이 없어 줄마다 행사명과 날짜를 찾았습니다.`),
+      h('p', {}, h('strong', {}, `새 행사 ${add.length}개`),
+        dup.length ? ` · 이미 있는 ${dup.length}개` : '',
+        r.skippedGrade ? ` · 학년이 달라 뺀 것 ${r.skippedGrade}개` : '',
+        r.errors.length ? ` · 읽지 못한 줄 ${r.errors.length}개` : ''),
+      previewList(r.events),
+      r.errors.length ? h('ul', { class: 'issue-list' }, r.errors.slice(0, 3).map((x) => h('li', { class: 'is-warn' }, x))) : null);
+  }
+  const fileIn = h('input', { type: 'file', accept: '.xlsx,.xls,.csv', hidden: true, 'aria-label': '행사 목록 파일', onchange: async () => {
+    const f = fileIn.files?.[0]; fileIn.value = '';
+    if (!f) return;
+    clear(fileNote);
+    try {
+      const b = await readSheetBook(f);
+      book = { ...b, file: f.name };
+      clear(sheetSel, book.names.map((n) => h('option', { value: n }, n)));
+      sheetSel.value = pickEventSheet(book.names, G.area);
+      clear(fileNote, h('span', { class: 'small' }, `파일: ${f.name}`));
+      renderFile();
+      sheetSel.focus();
+    } catch (e) { book = null; clear(fileBody); clear(fileNote, alertBox('danger', e?.message || '파일을 읽지 못했습니다. 엑셀(.xlsx) 또는 CSV인지 확인해 주세요.')); }
+  } });
+  const filePanel = h('div', { class: 'stack gap-1' },
+    h('p', { class: 'small' }, '학교에서 나눠 준 생기부 안내 엑셀도 그대로 올릴 수 있습니다. 시트(예: 자율, 진로)와 학년을 고르면 날짜·활동내용 칸을 찾아 읽습니다.'),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'ev-file-pick', onclick: () => fileIn.click() }, icon('upload'), '파일 고르기'), fileIn, fileNote),
+    fileBody);
+
+  // 하나씩
+  const oneDate = h('input', { class: 'input', id: 'ev-one-date', autocomplete: 'off', maxlength: '30', placeholder: '5/14 또는 2026.05.14.' });
+  const oneName = h('input', { class: 'input', id: 'ev-one-name', autocomplete: 'off', maxlength: '60', placeholder: '예: 체육대회' });
+  const oneErr = h('p', { class: 'hint form-error', role: 'alert' });
+  const oneKey = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); doAdd(); } };
+  oneDate.addEventListener('keydown', oneKey);
+  oneName.addEventListener('keydown', oneKey);
+  const onePanel = h('div', { class: 'stack gap-1' },
+    h('div', { class: 'ev-one' }, field('날짜 또는 기간', oneDate), field('행사 이름', oneName)), oneErr);
+
+  function doAdd() {
+    if (mode === 'one') {
+      oneErr.textContent = '';
+      const d = formatEventDate(oneDate.value, year);
+      const name = oneName.value.replace(/\s+/g, ' ').trim();
+      if (!d.ok) { oneErr.textContent = d.error; oneDate.focus(); return; }
+      if (!name) { oneErr.textContent = '행사 이름을 적어 주세요.'; oneName.focus(); return; }
+      if (!addEvents([{ name, date: d.value }], '')) { oneErr.textContent = '같은 행사가 이미 있습니다.'; return; }
+      oneDate.value = ''; oneName.value = '';
+      oneDate.focus();
+      return;
+    }
+    if (mode === 'paste') {
+      renderPaste();
+      if (addEvents(pending.events, '붙여넣은')) { ta.value = ''; renderPaste(); }
+      return;
+    }
+    if (mode === 'file' && book) addEvents(pending.events, '파일에서');
+  }
+
+  const panels = { paste: pastePanel, file: filePanel, one: onePanel };
+  const segBtns = [['paste', '붙여넣기'], ['file', '엑셀 파일'], ['one', '하나씩']].map(([k, t]) => h('button', {
+    type: 'button', class: 'seg-item', role: 'radio', 'aria-checked': String(k === mode), 'data-mode': k,
+    onclick: () => setMode(k),
+  }, t));
+  function setMode(k) {
+    mode = k;
+    segBtns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === k)));
+    Object.entries(panels).forEach(([key, p]) => { p.hidden = key !== k; });
+    pending = { events: [], errors: [] };
+    if (k === 'paste') renderPaste();
+    else if (k === 'file') { if (book) renderFile(); else { addBtn.lastChild.textContent = '새 행사 0개 목록에 넣기'; addBtn.disabled = true; } }
+    else { addBtn.lastChild.textContent = '목록에 넣기'; addBtn.disabled = false; }
+  }
+  const addBox = h('section', { class: 'ev-add stack gap-1', 'aria-labelledby': 'ev-add-title' },
+    h('div', { class: 'row-between' }, h('h3', { class: 'section-title', id: 'ev-add-title' }, '＋ 행사 더하기'),
+      h('div', { class: 'seg', role: 'radiogroup', 'aria-label': '더하는 방식' }, segBtns)),
+    pastePanel, filePanel, onePanel,
+    h('div', { class: 'row' }, addBtn));
+  setMode('paste');
+
   renderList();
   openDialog({
     title: `${label} 행사 목록`,
     wide: true,
     body: [
-      h('p', { class: 'small' }, '모든 반이 함께 쓰는 학교 행사 목록입니다. 학생 패널의 \'행사\'에서 이 목록을 골라 초안에 넣습니다.'),
-      field('행사 찾기', search),
+      h('p', { class: 'small' }, '모든 반이 함께 쓰는 학교 행사 목록입니다. 학생 패널의 \'행사\'에서 이 목록을 골라 초안에 넣습니다. 연필 단추로 날짜와 이름을 고칩니다 (Enter 저장, Esc 취소).'),
       listHost,
+      addBox,
     ],
-    actions: [
-      { label: '행사 더 가져오기', variant: 'secondary', value: 'import' },
-      { label: '닫기', variant: 'primary', value: false },
-    ],
-    onClose: (v) => { if (v === 'import') setTimeout(importEvents, 0); },
+    actions: [{ label: '닫기', variant: 'primary', value: false }],
   });
-  setTimeout(() => search.focus(), 0);
+  setTimeout(() => (schoolEvents().length ? search : ta).focus(), 0);
 }
 
 // 패널: 이번 초안에 쓸 행사 (자율·진로). 학교 행사 목록에서 체크하고, 없는 행사는 하나씩 더한다
@@ -1089,7 +1203,7 @@ function eventsBox(sel) {
   const n = list.filter((e) => G.evIds.has(e.id)).length;
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-ev' },
     h('div', { class: 'row-between' }, h('h3', { class: 'section-title', id: 'gp-ev' }, '행사 (이번 글에 넣을 것을 체크)'),
-      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: importEvents }, '목록 가져오기')),
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => showEvents() }, '행사 목록')),
     list.length ? h('div', { class: 'stack gap-1 grid-ev-list', role: 'group', 'aria-labelledby': 'gp-ev' }, list.map((e) => h('div', { class: 'row-between' },
       h('label', { class: 'check-row', for: `gp-ev-${e.id}` },
         h('input', { type: 'checkbox', id: `gp-ev-${e.id}`, checked: G.evIds.has(e.id), onchange: (ev) => { pick(e.id, ev.target.checked); renderPanel(); document.getElementById(`gp-ev-${e.id}`)?.focus(); } }),
@@ -1100,7 +1214,7 @@ function eventsBox(sel) {
         toast(`행사를 지웠습니다: ${eventLabel(e)}`, { action: '되돌리기', onAction: () => { writeSchoolEvents(before); renderPanel(); renderBar(); } });
         renderPanel(); renderBar();
       } }, '지우기'))))
-      : h('p', { class: 'hint' }, '행사 목록이 없습니다. [목록 가져오기]로 학교 행사를 한꺼번에 넣거나 아래에서 하나씩 더하세요.'),
+      : h('p', { class: 'hint' }, '행사 목록이 없습니다. [행사 목록]에서 학교 행사를 한꺼번에 넣거나 아래에서 하나씩 더하세요.'),
     h('details', {}, h('summary', {}, '행사 하나 더하기'),
       h('div', { class: 'stack gap-1' }, h('div', { class: 'grid-2' }, field('행사 이름', nameIn), field('날짜 또는 기간', dateIn)), err,
         h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: add }, icon('plus'), '행사 더하기')))),
