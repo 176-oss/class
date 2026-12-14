@@ -78,7 +78,7 @@ export function defaultSettings(now = new Date()) {
     semester,
     limits: { ...DEFAULT_LIMITS.high },
     forbidden: copyForbidden(),
-    modelsAuto: true, // 내 키로 쓸 수 있는 Gemini 모델을 최신순으로 자동 사용 (끄면 아래 models 목록)
+    modelsAuto: true, // 내 키로 쓸 수 있는 Gemini 모델을 많이 쓸 수 있는 순서(lite 먼저)로 자동 사용 (끄면 아래 models 목록)
     models: [...DEFAULT_MODELS],
     batchIntervalSec: 5, // 한 명씩 보낼 때(batchConcurrency 1)만 쓰는 간격
     batchConcurrency: 30, // 일괄 초안·AI 점검을 동시에 보내는 학생 수 (1이면 예전처럼 한 명씩)

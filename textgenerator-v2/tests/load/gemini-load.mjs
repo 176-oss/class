@@ -5,10 +5,10 @@
 //   $env:GEMINI_API_KEY = "내 키"
 //   node tests/load/gemini-load.mjs                 # 30명 동시에
 //   node tests/load/gemini-load.mjs --mode=batch    # 앱의 일괄 초안처럼 한 명씩, 5초 간격
-//   node tests/load/gemini-load.mjs --list          # 내 키로 쓸 수 있는 모델과 앱이 쓰는 최신순 보기 (요청 1번)
+//   node tests/load/gemini-load.mjs --list          # 내 키로 쓸 수 있는 모델과 앱이 쓰는 순서 보기 (요청 1번)
 //   node tests/load/gemini-load.mjs --fake          # 키 없이 가짜 응답으로 스크립트만 시험
 // 선택: --n=30  --interval=5 (batch 간격 초)  --timeout=180 (한 번 기다리는 최대 초)
-//       --models=a,b,c (최신순 자동 대신 이 목록)
+//       --models=a,b,c (자동 대신 이 목록)
 
 import { callGemini, listModels, rankTextModels, AUTO_TRY } from '../../js/core/gemini.js';
 import { buildPrompt, parseResponse } from '../../js/core/prompt.js';
@@ -26,7 +26,7 @@ const INTERVAL = Number(arg('interval', 5));
 const TIMEOUT_S = Number(arg('timeout', 180));
 const FAKE = !!arg('fake', false);
 const MANUAL = arg('models', '') ? String(arg('models')).split(',').map((s) => s.trim()).filter(Boolean) : null;
-const MODELS = MANUAL || DEFAULT_MODELS; // 앱처럼 최신순 자동, 목록을 못 받을 때만 이것
+const MODELS = MANUAL || DEFAULT_MODELS; // 앱처럼 자동, 목록을 못 받을 때만 이것
 const LIST = !!arg('list', false);
 const APP_TIMEOUT_S = 60; // 지금 앱이 한 모델을 기다리는 시간
 
@@ -79,7 +79,7 @@ if (LIST) {
   const ranked = rankTextModels(names);
   console.log(`내 키로 generateContent 를 쓸 수 있는 모델 ${names.length}개:`);
   console.log('  ' + [...names].sort().join('\n  '));
-  console.log(`\n앱이 쓰는 최신순 (앞의 ${AUTO_TRY}개를 차례로 시도):`);
+  console.log(`\n앱이 쓰는 순서 (앞의 ${AUTO_TRY}개를 차례로 시도):`);
   ranked.forEach((m, i) => console.log(`  ${String(i + 1).padStart(2)}. ${m}${i < AUTO_TRY ? '' : '  (시도 안 함)'}`));
   process.exit(0);
 }
@@ -99,7 +99,7 @@ async function one(i, t0) {
 const sec = (ms) => (ms / 1000).toFixed(1);
 const pct = (arr, p) => arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : 0;
 
-console.log(`모드 ${MODE === 'batch' ? `한 명씩 (간격 ${INTERVAL}초)` : '동시에'} · ${N}명 · 모델 ${MANUAL ? MANUAL.join(' > ') : '최신순 자동 (앱과 같음)'} · 최대 대기 ${TIMEOUT_S}초${FAKE ? ' · 가짜 응답' : ''}`);
+console.log(`모드 ${MODE === 'batch' ? `한 명씩 (간격 ${INTERVAL}초)` : '동시에'} · ${N}명 · 모델 ${MANUAL ? MANUAL.join(' > ') : '자동 (앱과 같음)'} · 최대 대기 ${TIMEOUT_S}초${FAKE ? ' · 가짜 응답' : ''}`);
 const t0 = Date.now();
 let results = [];
 if (MODE === 'batch') {
