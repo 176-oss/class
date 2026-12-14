@@ -336,6 +336,18 @@ export function saveEvent(events, ev) {
   return list.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
 }
 
+/**
+ * AI로 보낼 행사: 고른 행사 순서대로, '이 행사에서 한 활동'(모든 학생 공통)을 적은 행사는 { label, note }, 아니면 표기 문자열.
+ * notes: 행사 id -> 글 (객체 또는 Map)
+ */
+export function eventsForPrompt(events, notes) {
+  const get = (id) => (notes instanceof Map ? notes.get(id) : notes?.[id]);
+  return (Array.isArray(events) ? events : []).map((e) => {
+    const note = String(get(e.id) ?? '').replace(/\s+/g, ' ').trim();
+    return note ? { label: eventLabel(e), note } : eventLabel(e);
+  });
+}
+
 /** 초안에서 빠진 행사 표기 (점검용) */
 export function missingEventLabels(text, events) {
   const t = String(text ?? '');

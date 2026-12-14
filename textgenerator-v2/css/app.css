@@ -279,3 +279,5 @@ a.sync-status-text { text-decoration: underline; }
 .ev-count { margin: 0; }
 .ev-one { display: grid; grid-template-columns: minmax(9rem, 12rem) 1fr; gap: var(--sp-2); }
 @media (max-width: 520px) { .ev-one { grid-template-columns: 1fr; } }
+.grid-ev-on { padding: var(--sp-2); border-radius: var(--r-md); background: var(--color-accent-soft); }
+.grid-ev-note { margin-left: 1.75rem; width: calc(100% - 1.75rem); min-height: 3.6rem; }
