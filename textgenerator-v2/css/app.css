@@ -264,10 +264,18 @@ a.sync-status-text { text-decoration: underline; }
   .col-resize { display: none; }
 }
 .ev-preview { margin: 0; padding-left: 1.2rem; max-height: 12rem; overflow: auto; }
-.ev-table-wrap { max-height: 50vh; overflow: auto; }
+.ev-table-wrap { max-height: 36vh; overflow: auto; }
 .ev-table td { padding-top: .35rem; padding-bottom: .35rem; vertical-align: middle; }
 .ev-table td.nowrap { white-space: nowrap; width: 1%; }
 .ev-table td:last-child { width: 1%; text-align: right; }
 .ev-undo { padding: .4rem .6rem; border-radius: 8px; background: var(--surface-2, #f4efe6); }
 .ev-editing td { vertical-align: top; }
 .ev-editing input { width: 100%; min-width: 9rem; }
+.ev-add { border: var(--bw) solid var(--color-border); border-radius: var(--r-md); padding: var(--sp-3); }
+.ev-add .section-title { margin: 0; }
+.ev-table-wrap { overflow-x: hidden; }
+.ev-table tr.ev-new td { background: var(--color-warn-bg); }
+.ev-search { max-width: 22rem; }
+.ev-count { margin: 0; }
+.ev-one { display: grid; grid-template-columns: minmax(9rem, 12rem) 1fr; gap: var(--sp-2); }
+@media (max-width: 520px) { .ev-one { grid-template-columns: 1fr; } }
