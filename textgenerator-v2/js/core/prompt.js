@@ -167,7 +167,7 @@ const EMPHASIS = [
   '드러난 역량과 앞으로의 가능성',
 ];
 
-function systemText({ style = false, refine = false, reached = false, traitsOnly = false, eventNotes = false, refs = false } = {}) {
+function systemText({ style = false, refine = false, reached = false, thin = false, thinBare = false, eventNotes = false, refs = false } = {}) {
   return [
     '역할: 한국 중학교·고등학교 교사가 학교생활기록부 문장을 쓰도록 돕는 작성 보조자.',
     refine
@@ -185,8 +185,8 @@ function systemText({ style = false, refine = false, reached = false, traitsOnly
     '4. 학생을 부르는 말(이 학생은, 학생은, 위 학생은 등), 이름, 학번, 성별을 쓰지 않고 주어 없이 씀.',
     '5. 학교생활기록부 기재요령에서 쓰지 못하게 한 내용은 메모에 있어도 쓰지 않음: 교외 수상과 교외 대회, 공인 어학 시험과 점수, 올림피아드, 논문과 소논문, 도서 출간, 특허 등 지식재산권, 해외 활동과 어학연수, 부모나 친척의 직업과 사회경제적 지위, 특정 대학명·기관명·상호명·강사명, 학원·과외 등 사교육, 장학금, 모의고사 성적과 석차·등급, 수상 실적.',
     '6. 한 문단으로 씀. 줄바꿈, 글머리표, 큰따옴표, 특수 기호를 쓰지 않음. 마침표와 쉼표는 씀.',
-    traitsOnly
-      ? '7. 메모가 없거나 짧아도 [드러낼 모습]을 바탕으로 초안을 씀. 드러낼 모습을 학교생활에서 보인 태도와 행동 경향으로 짧고 담백하게 씀. 과장하지 않음: 매우, 탁월한, 뛰어난, 남다른 같은 꾸밈말과 최고·최상 같은 평가어를 쓰지 않고, 구체적인 활동명, 행사명, 숫자, 결과, 수상은 지어내지 않음.'
+    thin
+      ? `7. 메모가 없거나 짧아도 내용 부족이라고 답하지 말고 반드시 초안을 씀. [행사], 짧은 메모, [드러낼 모습]에 있는 사실만으로 1~3문장으로 짧고 담백하게 씀. '나중에 채움'처럼 사실이 아닌 교사의 할 일 메모는 글에 쓰지 않음.${thinBare ? ` 메모가 이런 할 일 메모뿐이라 쓸 사실이 하나도 없을 때만 drafts 에 "${INSUFFICIENT_TEXT}" 한 문장만 넣음.` : ''} 행사만 있으면 그 행사에 참여한 사실과 행사 이름에서 분명히 알 수 있는 취지까지만 쓰고, 드러낼 모습은 학교생활에서 보인 태도로 씀. 과장하지 않음: 매우, 탁월한, 뛰어난, 남다른 같은 꾸밈말과 최고·최상 같은 평가어를 쓰지 않고, 맡은 역할, 구체적인 행동, 위에 없는 활동명·행사명, 숫자, 결과, 수상은 지어내지 않음.`
       : reached
         ? `7. 메모와 [도달한 성취기준]을 합쳐도 기록할 만한 내용이 거의 없을 때만 drafts 에 "${INSUFFICIENT_TEXT}" 한 문장만 넣음.`
         : `7. 메모에 기록할 만한 사실이 거의 없으면 초안을 만들지 말고 drafts 에 "${INSUFFICIENT_TEXT}" 한 문장만 넣음.`,
@@ -229,10 +229,14 @@ export function buildPrompt({ area, subject, achievement, achievementReached = f
   const refChars = Math.min(300, refList.reduce((n, r) => n + r.text.replace(/\s+/g, '').length, 0));
   const memoChars = cleanMemo.replace(/\s+/g, '').length + (reached ? ach.replace(/\s+/g, '').length : 0) + noteChars + refChars;
   const traitList = (Array.isArray(traits) ? traits : []).map((t) => String(t).trim()).filter(Boolean);
-  const traitsOnly = traitList.length > 0 && memoChars < 30 && !reached;
-  // 드러낼 모습만으로 쓸 때는 분량을 메모 길이로 줄이지 않는다 (목표 바이트가 없으면 표준 분량)
-  const plan = lengthPlan({ area, limit, length, memoChars: traitsOnly ? Infinity : memoChars, targetBytes });
-  if (traitsOnly) {
+  // 재료가 적음: 메모·행사 활동이 짧아도 행사, 드러낼 모습, 짧은 메모, 참고 자료 가운데 하나라도 있으면
+  // '메모 부족'으로 멈추지 않고 있는 사실만으로 짧게 쓴다
+  const thin = !reached && memoChars < 30 && (traitList.length > 0 || evList.length > 0 || memoChars >= 5);
+  const traitsOnly = thin && traitList.length > 0;
+  // 메모·행사 활동이 하나도 없으면(행사 이름, 드러낼 모습만) 분량을 한도의 40%까지만. 짧은 메모라도 있으면 지금처럼 메모 길이·목표 바이트대로
+  const bare = thin && memoChars === 0;
+  const plan = lengthPlan({ area, limit, length, memoChars: bare ? Infinity : memoChars, targetBytes });
+  if (bare) {
     plan.targetChars = Math.min(plan.targetChars, Math.floor(plan.maxChars * 0.4));
     plan.note = '쓸 거리가 적으니 목표보다 짧아도 됨. 분량을 채우려고 늘이지 않음';
   }
@@ -264,13 +268,17 @@ export function buildPrompt({ area, subject, achievement, achievementReached = f
   if (tr.length) {
     lines.push(`[드러낼 모습] ${tr.join(', ')}`);
     lines.push(traitsOnly
-      ? '메모가 거의 없으니 드러낼 모습을 담백하게 2~3문장으로 씀. 과장하거나 꾸미지 않음. 구체적인 활동이나 사건은 지어내지 않음.'
+      ? '메모가 거의 없으니 드러낼 모습을 학교생활에서 보인 태도로 담백하게 1~2문장 씀. 과장하거나 꾸미지 않음. 구체적인 활동이나 사건은 지어내지 않음.'
       : '드러낼 모습은 메모 속 사실로 뒷받침될 때 반영하고, 메모와 이어서 드러냄.');
   }
   const ang = String(angle ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
   if (ang) {
     lines.push(`[이 학생의 관점] ${ang}`);
     lines.push('같은 행사와 특징을 받은 다른 학생과 글이 겹치지 않도록, 이 관점을 중심으로 강조점, 첫 문장, 문장 순서를 정함. 관점은 강조점일 뿐임: 이 관점에 맞추려고 메모에 없는 행동, 역할, 결과를 지어내지 않고, 관점과 이어지는 사실이 메모에 없으면 억지로 넣지 않고 있는 사실을 담백하게 씀.');
+  }
+  if (thin) {
+    lines.push('[재료가 적음] 메모와 행사 활동이 짧음. 그래도 초안을 씀. 있는 사실(행사, 짧은 메모, 드러낼 모습)만으로 담백하게 씀.');
+    if (evList.some((e) => !e.note)) lines.push("한 일이 적히지 않은 행사는 '행사 표기에 참여함'처럼 참여한 사실과, 행사 이름에서 분명히 알 수 있는 취지까지만 씀 (예: 과학의 날(2026.04.21.)에 참여하여 과학 탐구에 관심을 가짐.). 맡은 역할, 구체적인 행동, 결과, 숫자는 지어내지 않음.");
   }
   lines.push(...styleLines(style)); // 문체 블록은 언제나 [교사 메모] 앞
   if (!traitsOnly && memoChars >= 30) lines.push('메모에 적힌 사실을 빠뜨리지 말고 하나하나 살려, 각 사실마다 활동 과정과 그때 보인 태도, 달라진 점이 드러나게 공들여 씀.');
@@ -294,7 +302,7 @@ export function buildPrompt({ area, subject, achievement, achievementReached = f
   lines.push(cleanMemo);
   lines.push(MEMO_CLOSE);
 
-  return { system: systemText({ style: hasStyle(style), reached, traitsOnly, eventNotes: evList.some((e) => e.note), refs: refList.length > 0 }), user: lines.join('\n') };
+  return { system: systemText({ style: hasStyle(style), reached, thin, thinBare: thin && !evList.length && !traitList.length, eventNotes: evList.some((e) => e.note), refs: refList.length > 0 }), user: lines.join('\n'), thin };
 }
 
 /**

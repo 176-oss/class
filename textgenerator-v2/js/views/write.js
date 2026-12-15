@@ -32,6 +32,7 @@ const S = {
   busy: new Set(), // 초안 만드는 중인 기록 id
   errors: new Map(), // 기록 id별 오류 문구
   insufficient: new Set(), // 기록 id
+  thin: new Set(), // 재료가 적어 짧게 쓴 기록 id
   refining: new Set(), // 다듬는 중인 후보 '기록id#번호'
   styleOff: new Set(), // '내 스타일 적용'을 끈 스타일 영역 키 (화면 메모리, 저장 안 함)
 };
@@ -409,6 +410,9 @@ function draftStep(rec, student) {
   if (S.insufficient.has(rec.id)) {
     out.push(alertBox('info', '메모에 쓸 내용이 부족해 AI가 초안을 만들지 않았습니다. 관찰한 사실을 더 적은 뒤 다시 만들어 주세요.'));
   }
+  if (S.thin.has(rec.id)) {
+    out.push(alertBox('warn', '재료가 적어 행사 참여와 특징만으로 짧게 썼습니다. 사실과 맞는지 확인하고, 한 활동을 알면 메모에 한두 낱말 적어 다시 만들면 더 구체적으로 씁니다.'));
+  }
   const cands = candidatesOf(rec.id);
   const done = rec.status === 'done';
   if (cands.length) {
@@ -621,6 +625,7 @@ async function makeDrafts(id, student) {
   S.busy.add(id);
   S.errors.delete(id);
   S.insufficient.delete(id);
+  S.thin.delete(id);
   if (S.open === rec.studentId) renderPanel();
   announce('초안을 만들고 있습니다');
   try {
@@ -640,7 +645,8 @@ async function makeDrafts(id, student) {
       announce('메모에 쓸 내용이 부족해 초안을 만들지 않았습니다');
     } else {
       store.updateRecord(id, { candidates: drafts.map(newCandidate) });
-      toast(`초안 후보 ${drafts.length}개를 만들었습니다`);
+      if (res?.thin) S.thin.add(id);
+      toast(`초안 후보 ${drafts.length}개를 만들었습니다${res?.thin ? ' (재료가 적어 짧게 씀)' : ''}`);
     }
   } catch (e) {
     // 예상된 AI 오류(키, 한도, 혼잡 등)는 화면 안내만. 예상 못 한 오류만 이름만 남김 (메모·이름은 찍지 않음)

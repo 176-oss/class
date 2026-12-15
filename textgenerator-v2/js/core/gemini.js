@@ -366,7 +366,7 @@ function containsIdentity(text, studentId, studentName) {
 /**
  * 초안 만들기: scrubMemo, buildPrompt, (fake ? fakeGenerate : callGemini), parseResponse, tidyDraft.
  * studentName 은 scrubMemo 확인용으로만 쓰고 요청에 넣지 않는다.
- * @returns {Promise<{ drafts: string[], insufficient: boolean, model: string }>}
+ * @returns {Promise<{ drafts: string[], insufficient: boolean, model: string, thin: boolean }>}
  */
 export async function generateDrafts({
   record,
@@ -417,7 +417,8 @@ export async function generateDrafts({
   const result = await send(prompt, { settings, apiKey, fake, fetchImpl, timeoutMs, signal, fakeDelayMs });
   const parsed = parseResponse(result.text);
   const drafts = parsed.drafts.map(tidyDraft).filter(Boolean).slice(0, n);
-  return { drafts, insufficient: parsed.insufficient, model: result.model };
+  // thin: 재료가 적어 짧게 쓴 초안 (교사가 사실을 꼭 확인)
+  return { drafts, insufficient: parsed.insufficient && !(prompt.thin && drafts.length), model: result.model, thin: !!prompt.thin };
 }
 
 function peopleOf(roster, record, studentName) {

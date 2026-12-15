@@ -84,6 +84,7 @@ test('generateDrafts: 요청 본문에 명단 30명의 이름과 학번이 하�
     drafts: ['실험 계획을 세움.', '결과를 비교하여 정리함.', '그래프 그리기를 도움.'],
     insufficient: false,
     model: settings.models[0],
+    thin: false,
   });
 });
 
