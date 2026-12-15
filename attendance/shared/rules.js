@@ -2,7 +2,7 @@
 // 순수 함수만. DOM, 네트워크, 저장소 접근 없음.
 import {
   validate, yearMonthOf, isDateStr, isWeekend, addDays,
-  daysBetween, chulgyulGb, docLabel, PERIOD_JO, PERIOD_JONG,
+  daysBetween, chulgyulGb, docLabel, PERIOD_JO, PERIOD_JONG, isPeriodUndecided,
 } from './model.js';
 
 const hasDoc = (r, type) => Array.isArray(r.docs) && r.docs.some((d) => d.type === type);
@@ -55,6 +55,17 @@ export function checkParentNoteLimit(records, draftRecords, settings = {}, today
   });
 }
 
+// 여러 학생을 한 번에 저장할 때: 한도를 넘는 학생·달 전부 (검사 결과 배열, ok:false 인 것만)
+export function parentNoteLimitIssues(records, draftRecords, settings = {}, today = null) {
+  const limit = Number(settings.parentNoteLimit ?? 2);
+  return checkLimit({
+    records, draftRecords, limit, today, all: true,
+    match: (r) => isParentNote(r, settings),
+    blocking: true,
+    message: (ctx) => `${ctx.monthWord} 학부모확인서 ${ctx.limit}회 중 ${ctx.used}회 사용`,
+  });
+}
+
 // ---------- 생리통 ----------
 export function countPeriodPain(records, no, yearMonth, excludeId) {
   const ex = toSet(excludeId);
@@ -74,7 +85,19 @@ export function checkPeriodPainLimit(records, draftRecords, settings = {}, today
   });
 }
 
-function checkLimit({ records, draftRecords, limit, today, match, blocking, message }) {
+// 여러 학생을 한 번에 저장할 때: 생리통 한도를 넘는 학생·달 전부
+export function periodPainLimitIssues(records, draftRecords, settings = {}, today = null) {
+  const limit = Number(settings.periodPainLimit ?? 1);
+  return checkLimit({
+    records, draftRecords, limit, today, all: true,
+    match: isPeriodPain,
+    blocking: false,
+    message: (ctx) => `${ctx.monthWord} 생리통 ${ctx.limit}회 중 ${ctx.used}회 사용`,
+  });
+}
+
+// all: true 면 한도를 넘는 묶음(번호·월)을 모두 배열로 돌려준다
+function checkLimit({ records, draftRecords, limit, today, match, blocking, message, all = false }) {
   const drafts = (draftRecords || []).filter(match);
   const draftIds = new Set((draftRecords || []).map((d) => d.id).filter(Boolean));
   const existing = (records || []).filter((r) => !draftIds.has(r.id) && match(r));
@@ -87,6 +110,7 @@ function checkLimit({ records, draftRecords, limit, today, match, blocking, mess
     groups.get(key).push(d);
   }
   let first = null;
+  const issues = [];
   for (const [key, list] of groups) {
     const [no, ym] = key.split('|');
     const used = existing.filter((r) => Number(r.no) === Number(no) && yearMonthOf(r.date) === ym);
@@ -104,10 +128,13 @@ function checkLimit({ records, draftRecords, limit, today, match, blocking, mess
     };
     if (!res.ok) {
       res.message = message({ ...res, monthWord: monthWordOf(ym, today) });
-      return res;
+      if (!all) return res;
+      issues.push(res);
+      continue;
     }
     if (!first) first = res;
   }
+  if (all) return issues;
   return first || { ok: true, blocking, used: 0, adding: 0, limit, remaining: limit, no: null, yearMonth: null, dates: [], message: '' };
 }
 
@@ -203,6 +230,7 @@ export function expandRange(startDate, endDate) {
 // 구분 미정이면 null (나이스에 넣을 수 없음)
 export function expectedNeisMarks(record, totMax = 7) {
   if (!chulgyulGb(record.div, record.kind)) return null;
+  if (isPeriodUndecided(record)) return null; // 지각 교시 미정도 나이스에 넣을 수 없음
   const tot = Number(totMax) || 7;
   const gyo = {};
   for (let i = 1; i <= tot; i++) gyo[i] = '';

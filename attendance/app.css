@@ -316,3 +316,15 @@ body.has-overlay { overflow: hidden; }
 .link-btn:hover { background: var(--color-accent-soft); }
 .seg[data-seg="rec-view"] { grid-auto-flow: row; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
 @media (max-width: 359px) { .seg[data-seg="rec-sort"] .seg-item { font-size: var(--fs-sm); } }
+
+/* 여러 명 한 번에: 번호판, 번호 붙여넣기, 고른 학생 칩(누르면 빠짐) */
+.multi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.multi-grid .chip-num { min-width: 0; padding: 0; }
+.multi-grid[aria-invalid="true"] { outline: 2px solid var(--color-danger); outline-offset: 4px; border-radius: var(--r-md, 8px); }
+@media (min-width: 480px) { .multi-grid { grid-template-columns: repeat(8, 1fr); } }
+@media (min-width: 1024px) { .multi-grid { grid-template-columns: repeat(10, 1fr); } }
+.multi-paste { gap: var(--sp-2); margin-top: var(--sp-2); }
+.multi-paste .input { flex: 1; min-width: 0; }
+.stu-chips { gap: 6px; margin-top: var(--sp-2); }
+.stu-chip-x { cursor: pointer; font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
+.stu-chip-x svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; }

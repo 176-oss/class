@@ -1,7 +1,7 @@
 // 오늘 · 기록 · 서류 · 학생 화면
 import {
   KINDS, KIND_ORDER, describeKind, describeRecord, docLabel, formatDateKo, formatRangeKo, todayStr,
-  yearMonthOf, toDateStr, neisBlockReason,
+  yearMonthOf, toDateStr, neisBlockReason, isUndecided, isPeriodUndecided,
 } from './shared/model.js';
 import { missingDocs, countParentNotes, parentNoteRecords, countPeriodPain, periodPainWithoutDocs } from './shared/rules.js';
 import { makeStudentFilter } from './shared/model.js';
@@ -24,6 +24,7 @@ const missingOf = (r) => (r.docs || []).some((d) => !d.submitted);
 function blockBadge(r) {
   if (r.neis?.done) return '';
   if (r.div === 'undecided') return '<span class="badge badge-info">구분 미정</span>';
+  if (isPeriodUndecided(r)) return '<span class="badge badge-info">교시 미정</span>';
   const why = neisBlockReason(r);
   return why ? '<span class="badge badge-info">사유 필요</span>' : '';
 }
@@ -228,7 +229,7 @@ export const recordsView = {
         </div>
         <div class="stack-sm" id="flt-checks">
           <label class="check"><input type="checkbox" id="flt-neis"${recFilter.neisWait ? ' checked' : ''}><span class="check-box"></span><span class="check-label">나이스 미입력만</span></label>
-          <label class="check"><input type="checkbox" id="flt-undecided"${recFilter.undecided ? ' checked' : ''}><span class="check-box"></span><span class="check-label">구분 미정만</span></label>
+          <label class="check"><input type="checkbox" id="flt-undecided"${recFilter.undecided ? ' checked' : ''}><span class="check-box"></span><span class="check-label">미정만 (구분·교시)</span></label>
         </div>
       </section></div>
       <div id="records-body" class="col"></div></div>`;
@@ -353,7 +354,7 @@ export const recordsView = {
       okNo(r) &&
       (!recFilter.kind || r.kind === recFilter.kind) &&
       (!recFilter.neisWait || !r.neis?.done) &&
-      (!recFilter.undecided || r.div === 'undecided'));
+      (!recFilter.undecided || isUndecided(r)));
     if (!list.length) {
       body.innerHTML = emptyCard('기록이 없습니다', '조건을 바꾸거나 오늘 탭에서 기록을 입력하세요.');
       return;
@@ -574,7 +575,7 @@ export const studentsView = {
     const no = stuState.no;
     const mine = sortRecords(monthRecs.filter((r) => r.no === no));
     const cnt = (k) => mine.filter((r) => r.kind === k).length;
-    const undecided = mine.filter((r) => r.div === 'undecided').sort((a, b) => (a.date < b.date ? -1 : 1));
+    const undecided = mine.filter(isUndecided).sort((a, b) => (a.date < b.date ? -1 : 1));
     const pUsed = countParentNotes(store.data.records, no, ym, null, set);
     const ppUsed = countPeriodPain(store.data.records, no, ym);
     const miss = missingDocs(store.data.records, todayStr()).filter((m) => m.no === no && yearMonthOf(m.startDate) <= ym && yearMonthOf(m.endDate) >= ym);
@@ -587,7 +588,7 @@ export const studentsView = {
         <ul class="list">
           <li class="list-row"><div class="list-main"><div class="list-title">학부모확인서</div></div>${quota(pUsed, Number(set.parentNoteLimit), `${pUsed}/${set.parentNoteLimit}회`)}</li>
           <li class="list-row"><div class="list-main"><div class="list-title">생리통 출석인정</div></div>${quota(ppUsed, Number(set.periodPainLimit), `${ppUsed}/${set.periodPainLimit}회`)}</li>
-          ${undecided.length ? `<li class="list-row"><div class="list-main"><div class="list-title">구분 미정</div><div class="list-meta num">${esc(undecided.map((r) => formatDateKo(r.date, false)).join(', '))} · 나이스 입력 전에 정해야 합니다</div></div><span class="badge badge-info num">${undecided.length}건</span></li>` : ''}
+          ${undecided.length ? `<li class="list-row"><div class="list-main"><div class="list-title">미정 (구분·교시)</div><div class="list-meta num">${esc(undecided.map((r) => formatDateKo(r.date, false)).join(', '))} · 나이스 입력 전에 정해야 합니다</div></div><span class="badge badge-info num">${undecided.length}건</span></li>` : ''}
           <li class="list-row"><div class="list-main"><div class="list-title">미제출 서류</div>${miss.length ? `<div class="list-meta">${esc(miss.map((m) => m.docLabel).join(', '))}</div>` : ''}</div>${miss.length ? `<span class="badge badge-missing num">${miss.length}건</span>` : '<span class="badge badge-done">없음</span>'}</li>
         </ul>
       </section>
