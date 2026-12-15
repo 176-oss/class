@@ -7,6 +7,7 @@ import * as store from '../store.js';
 import { AREA_LABELS, STATUS_LABELS, TRAITS_BY_AREA, KIND_LABELS, newCandidate, deriveStatus, recordKey, batchOptions } from '../core/model.js';
 import { byteLength, byteLevel } from '../core/bytes.js';
 import { angleFor } from '../core/prompt.js';
+import { readRefFile, REF_ACCEPT, RefFileError } from '../ref-io.js';
 import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
@@ -23,6 +24,8 @@ const G = {
   common: '',
   evNotes: {}, // 행사 id -> 이 행사에서 한 활동 (고른 학생 공통)
   evQuery: '', // 패널 행사 찾기
+  refs: {}, // 영역 -> 참고 파일 [{ id, name, text, cut }] (이 화면 메모리에만, 고른 학생 공통)
+  refBusy: false,
   evPickOpen: null, // 패널 '행사 고르기' 펼침 (null: 고른 행사가 없을 때만 펼침)
   traits: new Set(),
   targetBytes: null, // 목표 바이트 (null 이면 영역 한도의 70%)
@@ -76,7 +79,9 @@ const pickedEventList = (row) => (EVENT_AREAS.includes(G.area) ? eventsOf(row?.c
 const pickedEvents = (row) => eventsForPrompt(pickedEventList(row), G.evNotes);
 // 고른 학생 모두에게 쓸 글감: 공통 특징 또는 체크한 행사에 적은 활동
 const hasEventNotes = () => EVENT_AREAS.includes(G.area) && [...G.evIds].some((id) => String(G.evNotes[id] ?? '').trim());
-const hasShared = () => !!(G.common.trim() || hasEventNotes());
+const refsOf = () => (G.refs[G.area] || []).filter((r) => r.text.trim());
+const refsForPrompt = () => refsOf().map((r) => ({ name: r.name, text: r.text }));
+const hasShared = () => !!(G.common.trim() || hasEventNotes() || refsOf().length);
 
 // ---------- 계산 ----------
 function classesForArea() {
@@ -896,6 +901,7 @@ function renderPanel() {
       field(EVENT_AREAS.includes(G.area) ? '공통 특징 (행사와 상관없는 것)' : '공통 특징', common, EVENT_AREAS.includes(G.area) ? '행사에서 한 활동은 위 행사 칸에 행사마다 적습니다. 이름과 학번은 AI로 보내지 않습니다.' : '이름과 학번은 AI로 보내지 않습니다. 학생마다 다른 글이 되도록 학생 메모를 함께 쓸 수 있습니다.'),
       h('div', { class: 'field' }, h('span', { class: 'label', id: 'gp-traits' }, '드러낼 모습'),
         h('div', { class: 'row chips', role: 'group', 'aria-labelledby': 'gp-traits' }, traits.map((t) => chip(t, G.traits.has(t), (on) => { if (on) G.traits.add(t); else G.traits.delete(t); updateMakeButtons(); })))),
+      refsBox(),
       targetBytesField(),
       standardsBox(sel),
       field('추가 요청 (선택)', h('textarea', { class: 'textarea', id: 'grid-request', rows: '2', value: G.request, placeholder: '예: 리더십을 특히 강조, 문장을 짧게', oninput: (e) => { G.request = e.target.value; } }), '강조점과 문장 모양에만 반영하고, 메모에 없는 사실은 더하지 않습니다.'),
@@ -1254,6 +1260,61 @@ function eventsBox(sel) {
       : '행사를 체크하면 글을 행사명(2026.05.14.) 형식으로 시작합니다.'));
 }
 
+// 패널: 참고 파일 (계획서, 보고서, 활동 기록표). 글만 꺼내 고른 학생 모두에게 같은 참고 자료로 쓴다
+function refsBox() {
+  const list = G.refs[G.area] || (G.refs[G.area] = []);
+  const status = h('p', { class: 'hint', role: 'status', id: 'gp-ref-status' });
+  const input = h('input', {
+    type: 'file', id: 'gp-ref-file', accept: REF_ACCEPT, multiple: true, hidden: true,
+    onchange: async (e) => {
+      const files = [...(e.target.files || [])];
+      e.target.value = '';
+      if (!files.length) return;
+      G.refBusy = true; status.textContent = `${files.length}개 파일을 읽는 중입니다…`;
+      const bad = [];
+      for (const f of files) {
+        try {
+          const r = await readRefFile(f);
+          list.push({ id: `ref_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, ...r });
+        } catch (err) {
+          bad.push(`${f.name}: ${err instanceof RefFileError ? err.message : '읽지 못했습니다.'}`);
+          if (!(err instanceof RefFileError)) console.warn('참고 파일 읽기 오류:', err?.name || 'Error');
+        }
+      }
+      G.refBusy = false;
+      renderPanel();
+      const ok = files.length - bad.length;
+      if (ok) toast(`참고 파일 ${ok}개를 넣었습니다`);
+      if (bad.length) toast(bad.join(' / '), { danger: true });
+      document.getElementById('gp-ref-add')?.focus();
+    },
+  });
+  const total = list.reduce((n, r) => n + r.text.length, 0);
+  return h('div', { class: 'field', role: 'group', 'aria-labelledby': 'gp-ref-label' },
+    h('div', { class: 'row-between' },
+      h('span', { class: 'label', id: 'gp-ref-label' }, `참고 파일${list.length ? ` (${list.length}개)` : ' (선택)'}`),
+      h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'gp-ref-add', disabled: G.refBusy, onclick: () => input.click() }, icon('upload'), '파일 올리기'),
+      input),
+    list.length ? h('ul', { class: 'stack gap-1 grid-ref-list' }, list.map((r) => {
+      const ta = h('textarea', {
+        class: 'textarea grid-ref-text', rows: '6', value: r.text, 'aria-label': `${r.name}에서 꺼낸 글 (고칠 수 있음)`,
+        oninput: (e) => { r.text = e.target.value; updateMakeButtons(); },
+      });
+      return h('li', { class: 'stack gap-1 grid-ref-item' },
+        h('div', { class: 'row-between' },
+          h('span', { class: 'small' }, icon('file'), ' ', h('strong', {}, r.name), ` · ${r.text.length.toLocaleString()}자${r.cut ? ' (앞부분만)' : ''}`),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${r.name} 빼기`, onclick: () => {
+            G.refs[G.area] = list.filter((x) => x.id !== r.id);
+            renderPanel(); document.getElementById('gp-ref-add')?.focus();
+          } }, '빼기')),
+        h('details', {}, h('summary', { class: 'small' }, 'AI에 보낼 글 보기·고치기'), ta));
+    })) : null,
+    status,
+    h('p', { class: 'hint' }, list.length
+      ? `고른 학생 모두에게 같은 참고 자료로 씁니다 (모두 ${total.toLocaleString()}자, AI에는 1만 2천 자까지). 활동의 내용과 과정을 알려 주는 배경으로만 쓰고, 자료 속 개인 성과나 다른 학생 이야기는 쓰지 않습니다. 파일은 이 화면에만 두고 저장하지 않습니다.`
+      : '계획서, 결과 보고서, 활동 기록표 같은 파일을 올리면 글만 꺼내 참고 자료로 씁니다. 한글(hwp, hwpx), PDF, 엑셀(xlsx, xls, csv), 워드(docx), 텍스트. 이름과 학번은 가려서 보냅니다.'));
+}
+
 // 패널: 이번 초안에 쓸 성취기준 (고른 학생들 반에 올려 둔 것을 모아 보여 준다)
 function standardsBox(sel) {
   if (G.area !== 'subject') return null;
@@ -1397,7 +1458,7 @@ function candCard(i, sel) {
 function makeShared() {
   const sel = selectedRows();
   if (!sel.length) { toast('표에서 학생을 먼저 고르세요'); return; }
-  if (!hasShared() && !G.traits.size) { toast('공통 특징이나 행사에서 한 활동을 적거나 드러낼 모습을 골라 주세요'); return; }
+  if (!hasShared() && !G.traits.size) { toast('공통 특징, 행사에서 한 활동, 참고 파일 가운데 하나를 넣거나 드러낼 모습을 골라 주세요'); return; }
   const need = candidateTarget(sel.length) - G.cands.length;
   if (need <= 0) { toast('후보가 이미 충분합니다'); return; }
   flushEdits();
@@ -1405,7 +1466,7 @@ function makeShared() {
   const rec = store.state.records.get(first.rec.id) || first.rec;
   const settings = store.state.settings;
   const roster = rosterAll();
-  const common = G.common; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request; const events = pickedEvents(first);
+  const common = G.common; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request; const events = pickedEvents(first); const refs = refsForPrompt();
   const calls = Math.ceil(need / 3);
   const job = { label: '후보 만들기', total: calls, done: 0, failed: [], short: 0, stopReason: '', batch: null, summary: () => `후보 ${G.cands.length}개` };
   const target = candidateTarget(sel.length);
@@ -1417,7 +1478,7 @@ function makeShared() {
       const left = target - G.cands.length;
       if (left <= 0) return 'skipped';
       const res = await generateDrafts({
-        record: { ...rec, memo: common, traits, targetBytes, achievement: stdText || first.cls.achievement || '', achievementReached: !!stdText, events, request }, // 후보는 여러 학생이 같이 쓰니 학생별 성취기준은 넣지 않는다
+        record: { ...rec, memo: common, traits, targetBytes, achievement: stdText || first.cls.achievement || '', achievementReached: !!stdText, events, request, refs }, // 후보는 여러 학생이 같이 쓰니 학생별 성취기준은 넣지 않는다
         studentName: '', roster, settings, apiKey: store.getApiKey(), count: Math.min(3, left), fake: ctx.isFakeAI(), style: styleFor(rec),
       });
       const drafts = (res?.drafts || []).filter((d) => d && d.trim()).map((d) => d.trim());
@@ -1466,13 +1527,13 @@ function draftEditor(r) {
 function makeSelected() {
   const sel = selectedRows().filter((r) => statusOf(r.rec) !== 'done');
   if (!sel.length) { toast('고른 학생이 없습니다'); return; }
-  const common = G.common; const withOwn = G.withOwn; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request;
+  const common = G.common; const withOwn = G.withOwn; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request; const refs = refsForPrompt();
   G.generated = new Set([...G.generated].filter((id) => !sel.some((r) => r.rec.id === id)));
   // 같은 재료를 받은 학생끼리 글이 겹치지 않게 고른 순서대로 관점을 돌려 준다 (강조점만, 사실은 그대로)
   const angleOf = new Map(sel.map((r, i) => [r.rec.id, angleFor(i)]));
   startJob({
     ids: sel.map((r) => r.rec.id), label: '초안 만들기',
-    makeRecord: (rec, row) => ({ ...rec, memo: memoFor(rec, row, common, withOwn), traits, targetBytes, achievement: stdText || rec.achievement || row?.cls?.achievement || '', achievementReached: !!(stdText || rec.achievement), events: pickedEvents(row), request, angle: sel.length > 1 ? angleOf.get(rec.id) : '' }),
+    makeRecord: (rec, row) => ({ ...rec, memo: memoFor(rec, row, common, withOwn), traits, targetBytes, achievement: stdText || rec.achievement || row?.cls?.achievement || '', achievementReached: !!(stdText || rec.achievement), events: pickedEvents(row), request, angle: sel.length > 1 ? angleOf.get(rec.id) : '', refs }),
     onText: (rid, text) => {
       store.updateRecord(rid, { draft: text, candidates: [newCandidate(text)] });
       G.generated.add(rid);
