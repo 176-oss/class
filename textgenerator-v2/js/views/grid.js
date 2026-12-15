@@ -1472,8 +1472,8 @@ function methodSections(sel, generated, canMake) {
       G.thin.size ? alertBox('warn', `재료가 적어 행사 참여와 특징만으로 짧게 쓴 학생: ${[...G.thin].map((id) => store.getStudent(store.state.records.get(id)?.studentId)?.name).filter(Boolean).join(', ')}. 사실과 맞는지 확인하고, 한 활동을 알면 메모에 한두 낱말 적어 다시 만들면 더 구체적으로 씁니다.`) : null),
     h('section', { class: 'stack', 'aria-labelledby': 'gp-4' },
       h('h3', { class: 'section-title', id: 'gp-4' }, `4 초안 수정 (${generated.length}명)`),
-      generated.length ? generated.map(draftEditor) : h('p', { class: 'hint' }, '초안을 만들면 여기에 학생 순서대로 나옵니다. 고쳐 쓴 글이 표에 붙습니다.')),
-    pasteSection(generated.length, pasteToTable, '표의 명렬 순서대로 각 학생의 최종본 칸에 넣습니다. 완료한 학생은 건드리지 않습니다.'),
+      generated.length ? [h('p', { class: 'hint' }, '한 명씩 읽고 고친 뒤 [붙여넣기]를 누르면 마침표와 띄어쓰기를 정리해 그 학생 최종본 칸에 붙이고, 목록에서 빠집니다.'), ...generated.map(draftEditor)] : h('p', { class: 'hint' }, '초안을 만들면 여기에 학생 순서대로 나옵니다. 고쳐 쓴 글이 표에 붙습니다.')),
+    pasteSection(generated.length, pasteToTable, '남은 학생을 한꺼번에 표의 명렬 순서대로 각 학생의 최종본 칸에 넣습니다. 완료한 학생은 건드리지 않습니다.'),
   ];
 }
 
@@ -1608,7 +1608,16 @@ function draftEditor(r) {
   setTimeout(() => { autosize(ta); paint(); }, 0);
   return h('div', { class: 'stack gap-1 grid-draft' },
     h('div', { class: 'row-between' }, h('strong', {}, `${Number(String(r.student.studentId).slice(3))}번 ${r.student.name}`),
-      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { ta.value = tidyText(ta.value); autosize(ta); queue(id, { draft: ta.value }); paint(); } }, '정리')),
+      h('button', {
+        type: 'button', class: 'btn btn-secondary btn-sm', 'aria-label': `${r.student.name} 초안을 표에 붙여넣기`, disabled: !!G.job,
+        // 한 명씩 확인하며 붙이기: 정리(마침표·띄어쓰기·맞춤법)한 뒤 이 학생 최종본 칸에만 붙이고 선택을 푼다
+        onclick: () => {
+          const text = tidyText(ta.value);
+          if (!text.trim()) { toast('붙일 글이 없습니다'); ta.focus(); return; }
+          ta.value = text; queue(id, { draft: text }); flushEdits();
+          applyPaste([r], { [id]: text }, afterPaste);
+        },
+      }, icon('send'), '붙여넣기')),
     ta, meta);
 }
 
