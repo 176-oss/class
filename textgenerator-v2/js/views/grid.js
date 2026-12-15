@@ -7,6 +7,7 @@ import * as store from '../store.js';
 import { AREA_LABELS, STATUS_LABELS, TRAITS_BY_AREA, KIND_LABELS, newCandidate, deriveStatus, recordKey, batchOptions } from '../core/model.js';
 import { byteLength, byteLevel } from '../core/bytes.js';
 import { angleFor } from '../core/prompt.js';
+import { parseAbsentDates, parseAbsentPaste, assignEvents, eventsForStudent, isBlocked } from '../core/assign.js';
 import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
@@ -24,6 +25,10 @@ const G = {
   evNotes: {}, // 행사 id -> 이 행사에서 한 활동 (고른 학생 공통)
   evQuery: '', // 패널 행사 찾기
   evPickOpen: null, // 패널 '행사 고르기' 펼침 (null: 고른 행사가 없을 때만 펼침)
+  evK: 2, // 학생별 배정: 학생당 행사 수
+  evAssign: new Map(), // 기록 id -> 배정한 행사 id 배열 (없으면 고른 행사 모두)
+  absent: new Map(), // 학번 -> 결석한 날 (글, 예: '2026.05.14., 2026.06.10.') 이 날 행사는 그 학생 글에 넣지 않음
+  assignOpen: null,
   traits: new Set(),
   targetBytes: null, // 목표 바이트 (null 이면 영역 한도의 70%)
   withOwn: true,
@@ -72,7 +77,11 @@ const schoolEvents = () => store.state.settings?.events?.[G.area] || [];
 const eventsOf = (cls) => { const a = schoolEvents(); const ids = new Set(a.map((e) => e.id)); return [...a, ...(liveCls(cls)?.events?.[G.area] || []).filter((e) => !ids.has(e.id))]; };
 const writeSchoolEvents = (list) => store.updateSettings({ events: { ...(store.state.settings?.events || {}), [G.area]: list } });
 const newEventId = () => `e_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const pickedEventList = (row) => (EVENT_AREAS.includes(G.area) ? eventsOf(row?.cls).filter((e) => G.evIds.has(e.id)) : []);
+const absentRanges = (studentId) => parseAbsentDates(G.absent.get(studentId) || '', store.state.settings?.schoolYear).ranges;
+// 이 학생이 쓸 행사: 고른 행사 가운데 배정한 것(배정이 없으면 모두), 결석한 날 행사는 뺀다
+const pickedEventList = (row) => (EVENT_AREAS.includes(G.area)
+  ? eventsForStudent(eventsOf(row?.cls).filter((e) => G.evIds.has(e.id)), G.evAssign.get(row?.rec?.id), absentRanges(row?.student?.studentId))
+  : []);
 const pickedEvents = (row) => eventsForPrompt(pickedEventList(row), G.evNotes);
 // 고른 학생 모두에게 쓸 글감: 공통 특징 또는 체크한 행사에 적은 활동
 const hasEventNotes = () => EVENT_AREAS.includes(G.area) && [...G.evIds].some((id) => String(G.evNotes[id] ?? '').trim());
@@ -1244,7 +1253,7 @@ function eventsBox(sel) {
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-ev' },
     h('div', { class: 'row-between' }, h('h3', { class: 'section-title', id: 'gp-ev' }, n ? `행사 (${n}개 고름)` : '행사 (이번 글에 넣을 것을 고름)'),
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => showEvents() }, '행사 목록')),
-    list.length ? [chosenBox, picker]
+    list.length ? [chosenBox, picker, n ? assignBox(sel, chosen) : null]
       : h('p', { class: 'hint' }, '행사 목록이 없습니다. [행사 목록]에서 학교 행사를 한꺼번에 넣거나 아래에서 하나씩 더하세요.'),
     h('details', {}, h('summary', {}, '행사 하나 더하기'),
       h('div', { class: 'stack gap-1' }, h('div', { class: 'grid-2' }, field('행사 이름', nameIn), field('날짜 또는 기간', dateIn)), err,
@@ -1252,6 +1261,81 @@ function eventsBox(sel) {
     h('p', { class: 'hint' }, n
       ? `체크한 행사 ${n}개를 '행사명(날짜)'로 시작해 쓰고, 행사 아래 적은 활동은 그 행사 문장에 넣습니다. 붙여넣기는 '뒤에 이어씀'이라 행사마다 만든 글이 최종본에 쌓입니다.`
       : '행사를 체크하면 글을 행사명(2026.05.14.) 형식으로 시작합니다.'));
+}
+
+// 패널: 학생별 행사 배정 (학생당 몇 개를 랜덤으로, 고치기) + 결석한 날 (그날 행사는 그 학생 글에서 뺌)
+function assignBox(sel, chosen) {
+  const year = store.state.settings?.schoolYear;
+  const ids = chosen.map((e) => e.id);
+  const assignedN = sel.filter((r) => G.evAssign.has(r.rec.id)).length;
+  const absentN = sel.filter((r) => (G.absent.get(r.student.studentId) || '').trim()).length;
+  const keepOpen = () => { G.assignOpen = true; };
+  const kIn = h('input', { class: 'input', type: 'number', id: 'gp-ev-k', min: '1', max: String(Math.max(1, chosen.length)), value: String(Math.min(G.evK, chosen.length) || 1), style: 'width: 5rem',
+    onchange: (e) => { const v = Math.floor(Number(e.target.value)); if (v >= 1) G.evK = v; } });
+  const randomize = () => {
+    const k = Math.min(Math.max(1, Math.floor(Number(kIn.value) || G.evK)), chosen.length);
+    G.evK = k;
+    const out = assignEvents(sel.map((r) => ({ id: r.rec.id, ranges: absentRanges(r.student.studentId) })), chosen, k);
+    for (const [id, list] of out) G.evAssign.set(id, list);
+    const short = sel.filter((r) => (out.get(r.rec.id) || []).length < k).length;
+    keepOpen(); renderPanel(); updateMakeButtons();
+    toast(`${sel.length}명에게 행사를 ${k}개씩 랜덤으로 배정했습니다${short ? ` (결석으로 ${short}명은 그보다 적음)` : ''}`);
+    document.getElementById('gp-ev-random')?.focus();
+  };
+  const clearAll = () => { for (const r of sel) G.evAssign.delete(r.rec.id); keepOpen(); renderPanel(); toast('배정을 지웠습니다. 고른 행사를 모두 씁니다 (결석한 날은 뺌)'); document.getElementById('gp-ev-random')?.focus(); };
+  const paste = h('textarea', { class: 'textarea', id: 'gp-absent-paste', rows: '3', placeholder: '한 줄에 한 학생: 번호(또는 학번, 이름)와 날짜\n예: 3 5/14, 6/10~6/12\n12 2026.09.20.' });
+  const pasteErr = h('p', { class: 'hint form-error', role: 'alert' });
+  const applyPaste = () => {
+    const { byId, errors } = parseAbsentPaste(paste.value, sel.map((r) => r.student), year);
+    for (const [sid, text] of byId) G.absent.set(sid, text);
+    keepOpen(); renderPanel();
+    if (byId.size) toast(`${byId.size}명의 결석한 날을 넣었습니다`);
+    if (errors.length) { const p = document.getElementById('gp-absent-err'); if (p) p.textContent = errors.slice(0, 5).join(' / ') + (errors.length > 5 ? ` 외 ${errors.length - 5}줄` : ''); }
+  };
+  pasteErr.id = 'gp-absent-err';
+  const rowsEl = sel.map((r) => {
+    const sid = r.student.studentId;
+    const ranges = absentRanges(sid);
+    const mine = G.evAssign.get(r.rec.id);
+    const using = eventsForStudent(chosen, mine, ranges).map((e) => e.id);
+    const absentIn = h('input', { class: 'input', type: 'text', id: `gp-absent-${sid}`, value: G.absent.get(sid) || '', placeholder: '결석한 날 (예: 5/14)', 'aria-label': `${r.student.name} 결석한 날`,
+      onchange: (e) => {
+        const v = e.target.value.trim();
+        const { bad } = parseAbsentDates(v, year);
+        if (bad.length) { e.target.setAttribute('aria-invalid', 'true'); toast(`날짜를 읽지 못했습니다: ${bad.join(', ')}`, { danger: true }); return; }
+        e.target.removeAttribute('aria-invalid');
+        if (v) G.absent.set(sid, v); else G.absent.delete(sid);
+        keepOpen(); renderPanel(); document.getElementById(`gp-absent-${sid}`)?.focus();
+      } });
+    const chips = chosen.map((e) => {
+      const blocked = isBlocked(e, ranges);
+      const on = using.includes(e.id);
+      return h('label', { class: ['check-row', 'small', 'assign-chip', blocked && 'is-blocked'], for: `gp-asg-${r.rec.id}-${e.id}`, title: blocked ? '결석한 날 행사라 쓰지 않음' : '' },
+        h('input', { type: 'checkbox', id: `gp-asg-${r.rec.id}-${e.id}`, checked: on, disabled: blocked,
+          onchange: (ev) => {
+            const cur = new Set(G.evAssign.get(r.rec.id) || ids);
+            if (ev.target.checked) cur.add(e.id); else cur.delete(e.id);
+            G.evAssign.set(r.rec.id, ids.filter((x) => cur.has(x)));
+            keepOpen(); renderPanel(); updateMakeButtons(); document.getElementById(`gp-asg-${r.rec.id}-${e.id}`)?.focus();
+          } }),
+        h('span', {}, blocked ? `${e.name} (결석)` : e.name));
+    });
+    return h('li', { class: 'stack gap-1 assign-row' },
+      h('div', { class: 'row-between' }, h('strong', { class: 'small' }, `${Number(String(sid).slice(3)) || ''}번 ${r.student.name}`), h('span', { class: 'small text-muted' }, `${using.length}개${mine ? '' : ' (모두)'}`)),
+      absentIn,
+      h('div', { class: 'row assign-chips', role: 'group', 'aria-label': `${r.student.name}이 쓸 행사` }, chips));
+  });
+  const open = G.assignOpen ?? (assignedN > 0 || absentN > 0);
+  return h('details', { id: 'gp-assign', open, ontoggle: (e) => { G.assignOpen = e.target.open; } },
+    h('summary', {}, `학생별 행사 배정${assignedN ? ` (${assignedN}명 배정)` : ''}${absentN ? ` · 결석 ${absentN}명` : ''}`),
+    h('div', { class: 'stack gap-1' },
+      h('p', { class: 'hint' }, '배정하지 않으면 고른 행사를 모두 씁니다. 결석한 날 행사는 배정과 상관없이 그 학생 글에서 뺍니다.'),
+      h('div', { class: 'row align-end' }, field('학생당 행사 수', kIn),
+        h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'gp-ev-random', onclick: randomize }, icon('spark'), assignedN ? '다시 랜덤 배정' : '랜덤 배정'),
+        assignedN ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: clearAll }, '배정 지우기') : null),
+      h('details', {}, h('summary', { class: 'small' }, '결석한 날 한꺼번에 붙여넣기'),
+        h('div', { class: 'stack gap-1' }, paste, pasteErr, h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'gp-absent-apply', onclick: applyPaste }, '넣기')))),
+      h('ul', { class: 'stack gap-1 assign-list', 'aria-label': '학생별 행사' }, rowsEl)));
 }
 
 // 패널: 이번 초안에 쓸 성취기준 (고른 학생들 반에 올려 둔 것을 모아 보여 준다)
