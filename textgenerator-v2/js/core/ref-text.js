@@ -10,11 +10,28 @@ export class RefFileError extends Error {
   constructor(message) { super(message); this.name = 'RefFileError'; }
 }
 
-/** raw deflate 풀기 */
+/**
+ * raw deflate 풀기. 한글(hwp) 본문처럼 압축 끝 뒤에 남는 바이트가 있어도,
+ * 그때까지 풀린 내용을 돌려준다 (브라우저는 이런 경우 오류를 낸다)
+ */
 export async function inflateRaw(u8) {
-  const ds = new DecompressionStream('deflate-raw');
-  const stream = new Blob([u8]).stream().pipeThrough(ds);
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.length;
+    }
+  } catch (err) {
+    if (!total) throw err;
+  }
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
 }
 
 const u16 = (b, i) => b[i] | (b[i + 1] << 8);

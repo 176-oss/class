@@ -33,7 +33,8 @@ function makeHwp(sections, { flags = 1 } = {}) {
   CFB.utils.cfb_add(c, '/FileHeader', header);
   sections.forEach((recs, i) => {
     const raw = Buffer.concat(recs);
-    CFB.utils.cfb_add(c, `/BodyText/Section${i}`, flags & 1 ? zlib.deflateRawSync(raw) : raw);
+    // 한글 2024 가 저장한 hwp 처럼 압축 끝 뒤에 남는 바이트를 붙여 둔다
+    CFB.utils.cfb_add(c, `/BodyText/Section${i}`, flags & 1 ? Buffer.concat([zlib.deflateRawSync(raw), Buffer.from([0, 0, 0, 0])]) : raw);
   });
   return new Uint8Array(CFB.write(c, { type: 'buffer' }));
 }
