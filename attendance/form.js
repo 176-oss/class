@@ -98,6 +98,7 @@ export class RecordForm {
       endDate: '',
       no: prev && this.keepNo ? prev.no : '',
       multi: !!prev?.multi,
+      board: !!prev?.board,
       nos: [],
       kind: 'absent',
       div: 'ill',
@@ -357,7 +358,7 @@ export class RecordForm {
     const nos = this.targetNos();
     const names = rosterOn();
     let board = '';
-    for (let n = 1; n <= max; n++) {
+    for (let n = 1; s.board && n <= max; n++) {
       const on = s.nos.includes(n);
       board += `<button type="button" class="chip chip-num" id="${this.id('m' + n)}" data-tog="${n}" aria-pressed="${on}" aria-label="${esc(stuLabel(n))}">${n}</button>`;
     }
@@ -370,11 +371,12 @@ export class RecordForm {
           <span class="label" id="${this.id('mlabel')}">번호 <span class="num" data-testid="multi-count">${nos.length}명 선택</span></span>
           ${nos.length ? `<button type="button" class="btn btn-ghost btn-sm" data-act="nos-clear">모두 빼기</button>` : ''}
         </div>
-        <div class="multi-grid"${invalid ? ' aria-invalid="true"' : ''}>${board}</div>
         <div class="row multi-paste">
-          <input id="${this.id('nospaste')}" class="input num" type="text" inputmode="text" autocomplete="off" data-f="nospaste" placeholder="번호 붙여넣기 (예: 3, 7, 12-15)" aria-label="번호 붙여넣기">
+          <input id="${this.id('nospaste')}" class="input num" type="text" inputmode="text" autocomplete="off" data-f="nospaste" placeholder="번호 입력 (예: 3, 7, 12-15)" aria-label="번호 입력"${invalid && !s.board ? ' aria-invalid="true"' : ''}>
           <button type="button" class="btn btn-secondary btn-sm" data-act="nos-add">추가</button>
         </div>
+        <button type="button" class="btn btn-ghost btn-sm multi-board-toggle" id="${this.id('board')}" data-act="board" aria-expanded="${s.board}" aria-controls="${this.id('grid')}">${s.board ? '번호판 닫기' : '번호판 열기'}</button>
+        ${s.board ? `<div class="multi-grid" id="${this.id('grid')}"${invalid ? ' aria-invalid="true"' : ''}>${board}</div>` : ''}
         ${chips ? `<div class="chips stu-chips" data-testid="multi-chips">${chips}</div>` : ''}
         <div class="hint">학생마다 기록이 따로 저장되고, 서류도 학생별로 챙깁니다.${names ? '' : ' 설정에서 명단을 등록하면 이름도 보입니다.'}</div>
       </div>`;
@@ -701,6 +703,10 @@ export class RecordForm {
     } else if (act === 'nos-clear') {
       s.nos = [];
       this.render();
+    } else if (act === 'board') {
+      s.board = !s.board;
+      this.render();
+      document.getElementById(this.id('board'))?.focus();
     } else if (act === 'nos-add') {
       this.addPasted(this.el.querySelector(`#${this.id('nospaste')}`));
     } else if (act === 'drop-parent' || act === 'drop-pain' || act === 'drop-dup') {
