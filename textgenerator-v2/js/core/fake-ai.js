@@ -146,6 +146,13 @@ export async function fakeGenerate(prompt, { delayMs = 300, signal } = {}) {
     const drafts = Array.from({ length: extractCount(user) }, (_, i) => `${memo.trim() ? `${toNounEnding(memo)} ` : ''}${body} ${CLOSINGS[i % CLOSINGS.length]}`);
     return { text: JSON.stringify({ drafts }), model: 'fake' };
   }
+  // 재료가 적음: 행사만 있거나 짧은 메모만 있어도 짧게 씀 (진짜 AI와 같은 규칙)
+  if (/\n\[재료가 적음\]/.test(String(user ?? '')) && memo.replace(/\s+/g, '').length < 10 && !memo.includes('부족')) {
+    const evs = fakeEvents(user).map((e) => (typeof e === 'string' ? e : e.label));
+    const parts = [...evs.map((l) => `${l}에 참여함.`), ...(memo.trim() ? [`${toNounEnding(memo).replace(/\.$/, '')}.`] : [])];
+    const drafts = Array.from({ length: count }, (_, i) => `${parts.join(' ')} ${CLOSINGS[i % CLOSINGS.length]}`.trim());
+    return { text: JSON.stringify({ drafts }), model: 'fake' };
+  }
   if (memo.includes('부족') || memo.replace(/\s+/g, '').length < 10) {
     return { text: JSON.stringify({ drafts: [INSUFFICIENT_TEXT] }), model: 'fake' };
   }

@@ -39,6 +39,7 @@ const G = {
   mode: 'skip',
   generated: new Set(), // 이번에 패널에서 만든 기록 id
   short: new Set(), // 메모가 부족해 못 만든 기록 id
+  thin: new Set(), // 재료가 적어 짧게 쓴 기록 id (사실 확인 필요)
   job: null, // { batch, label, ids, kind }
   stds: new Set(), // 이번 초안에 쓸 성취기준 (줄 전체 글자)
   evIds: new Set(), // 이번 초안에 쓸 행사 id (자율·진로)
@@ -745,6 +746,7 @@ function startJob({ ids, label, makeRecord, onText }) {
   const roster = rosterAll();
   const settings = store.state.settings;
   G.short = new Set();
+  G.thin = new Set();
   const failed = [];
   const job = { label, total: ids.length, done: 0, failed, short: 0, stopReason: '', batch: null };
   job.batch = createBatch({
@@ -760,6 +762,7 @@ function startJob({ ids, label, makeRecord, onText }) {
       });
       const text = (res?.drafts || []).find((d) => d && d.trim());
       if (res?.insufficient || !text) { G.short.add(rid); job.short += 1; return 'skipped'; }
+      if (res?.thin) { G.thin.add(rid); job.thin = (job.thin || 0) + 1; }
       onText(rid, text.trim());
     },
   });
@@ -780,7 +783,7 @@ function finishJob() {
   renderBar(); renderJob();
   if (G.panel) renderPanel();
   const body = j.summary ? j.summary() : `${made}명 만들었습니다`;
-  toast(`${j.label}: ${body}${j.short ? (j.summary ? `, 건너뜀 ${j.short}번` : `, 메모 부족 ${j.short}명`) : ''}${j.failed.length ? `, 실패 ${j.failed.length}${j.summary ? '번' : '명'}` : ''}`, j.after ? j.after : undefined);
+  toast(`${j.label}: ${body}${j.short ? (j.summary ? `, 건너뜀 ${j.short}번` : `, 메모 부족 ${j.short}명`) : ''}${j.failed.length ? `, 실패 ${j.failed.length}${j.summary ? '번' : '명'}` : ''}${j.thin ? ` (재료가 적어 짧게 쓴 학생 ${j.thin}명, 사실 확인 필요)` : ''}`, j.after ? j.after : undefined);
 }
 function renderJob() {
   if (!els.job) return;
@@ -1465,7 +1468,8 @@ function methodSections(sel, generated, canMake) {
       noKey() ? h('p', { class: 'hint' }, '설정에서 API 키를 넣으면 만들 수 있습니다. ', h('a', { href: '#settings' }, '설정으로 가기')) : null,
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', 'data-make': 'each', disabled: !canMake, onclick: makeSelected }, icon('spark'), G.job ? '만드는 중' : `${sel.length}명 초안 만들기`),
         ctx.isFakeAI() ? badge('가짜 AI', 'warn') : null),
-      G.short.size ? alertBox('info', `메모와 특징이 부족해 초안을 만들지 않은 학생: ${[...G.short].map((id) => store.getStudent(store.state.records.get(id)?.studentId)?.name).filter(Boolean).join(', ')}`) : null),
+      G.short.size ? alertBox('info', `메모와 특징이 부족해 초안을 만들지 않은 학생: ${[...G.short].map((id) => store.getStudent(store.state.records.get(id)?.studentId)?.name).filter(Boolean).join(', ')}`) : null,
+      G.thin.size ? alertBox('warn', `재료가 적어 행사 참여와 특징만으로 짧게 쓴 학생: ${[...G.thin].map((id) => store.getStudent(store.state.records.get(id)?.studentId)?.name).filter(Boolean).join(', ')}. 사실과 맞는지 확인하고, 한 활동을 알면 메모에 한두 낱말 적어 다시 만들면 더 구체적으로 씁니다.`) : null),
     h('section', { class: 'stack', 'aria-labelledby': 'gp-4' },
       h('h3', { class: 'section-title', id: 'gp-4' }, `4 초안 수정 (${generated.length}명)`),
       generated.length ? generated.map(draftEditor) : h('p', { class: 'hint' }, '초안을 만들면 여기에 학생 순서대로 나옵니다. 고쳐 쓴 글이 표에 붙습니다.')),

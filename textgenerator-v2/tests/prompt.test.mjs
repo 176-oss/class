@@ -237,7 +237,7 @@ test('buildPrompt: 부정적인 내용은 긍정적인 행동 변화로 쓰라�
 test('buildPrompt: 메모가 없어도 드러낼 모습만으로 초안을 쓰게 하고, 가짜 AI도 쓴다', async () => {
   const { fakeGenerate } = await import('../js/core/fake-ai.js');
   const p = buildPrompt({ area: 'behavior', memo: '', traits: ['성실함', '배려심'], targetBytes: 600, limit: 900, count: 1 });
-  assert.match(p.system, /메모가 없거나 짧아도 \[드러낼 모습\]을 바탕으로 초안을 씀/);
+  assert.match(p.system, /메모가 없거나 짧아도 내용 부족이라고 답하지 말고 반드시 초안을 씀/);
   assert.match(p.system, /지어내지 않음/);
   assert.ok(!p.system.includes(INSUFFICIENT_TEXT), '내용 부족으로 멈추지 않음');
   assert.equal(Number(p.user.match(/약 (\d+)자/)[1]), Math.floor(Math.floor(900 / 2.6) * 0.4), '특징 없는 학생은 한도의 40%까지만');
