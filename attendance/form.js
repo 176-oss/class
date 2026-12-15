@@ -2,14 +2,14 @@
 import {
   KINDS, KIND_ORDER, DIVS, orderedDivs, DOC_TYPES, ILL_DOC_TYPES, createRecord, newId, todayStr,
   weekdayKo, yearMonthOf, formatDateKo, isDateStr, describeKind,
-  PERIOD_JO, PERIOD_JONG, periodLabel, periodChoices, periodsText,
+  PERIOD_JO, PERIOD_JONG, PERIOD_UNDECIDED, periodLabel, periodChoices, periodsText,
 } from './shared/model.js';
 import {
   requiredDocs, checkParentNoteLimit, checkPeriodPainLimit, countParentNotes, parentNoteRecords,
-  countPeriodPain, expandRange, validateRecord,
+  countPeriodPain, expandRange, validateRecord, parentNoteLimitIssues, periodPainLimitIssues,
 } from './shared/rules.js';
 import { searchStudents } from './shared/model.js';
-import { store, addRecords, updateRecord } from './store.js';
+import { store, addRecords, updateRecord, deleteRecords } from './store.js';
 import { esc, icon, seg, quota, toast, josa } from './ui.js';
 import { getRoster, rosterOn, nameFor, stuLabel } from './roster.js';
 
@@ -18,6 +18,7 @@ function periodHint(kind, period, periods, n) {
   const has = period != null;
   if (kind === 'late') {
     if (!has) return '지각: 고른 칸까지 없음 (조회만도 가능)';
+    if (period === PERIOD_UNDECIDED) return '교시 미정 · 나이스 입력 전에 정해야 합니다';
     return period === PERIOD_JO ? '조회만 없음 (조회까지)' : `조회~${period}교시 없음 (${period}교시까지)`;
   }
   if (kind === 'early') {
@@ -38,6 +39,23 @@ export function docsFor(div, tag, prev = []) {
   });
 }
 
+// 번호 붙여넣기: '3, 7, 12-15' / '3 7 12~15' → {nos: [3, 7, 12, 13, 14, 15], bad: ['...']}
+// max 를 넘거나 숫자가 아닌 조각은 bad 로 돌려준다
+export function parseNoList(text, max) {
+  const nos = [];
+  const bad = [];
+  for (const part of String(text || '').split(/[\s,，、;/]+/).filter(Boolean)) {
+    const m = part.match(/^(\d{1,3})(?:번)?(?:\s*[-~]\s*(\d{1,3})(?:번)?)?$/);
+    if (!m) { bad.push(part); continue; }
+    let a = Number(m[1]);
+    let b = m[2] ? Number(m[2]) : a;
+    if (a > b) [a, b] = [b, a];
+    if (a < 1 || b > max || b - a > 99) { bad.push(part); continue; }
+    for (let n = a; n <= b; n++) if (!nos.includes(n)) nos.push(n);
+  }
+  return { nos, bad };
+}
+
 export function monthWord(date) {
   return yearMonthOf(date) === yearMonthOf(todayStr()) ? '이번 달' : `${Number(date.slice(5, 7))}월`;
 }
@@ -53,6 +71,7 @@ export class RecordForm {
     this.onDone = onDone;
     this.keepNo = keepNo;
     this.editId = record?.id || null;
+    this.multiOk = search && !record; // 여러 명 한 번에 입력 (오늘 탭 새 기록만)
     this.state = record ? this.fromRecord(record) : this.blank();
     this.showErrors = false;
     el.addEventListener('click', (e) => this.onClick(e));
@@ -78,6 +97,8 @@ export class RecordForm {
       range: false,
       endDate: '',
       no: prev && this.keepNo ? prev.no : '',
+      multi: !!prev?.multi,
+      nos: [],
       kind: 'absent',
       div: 'ill',
       period: null,
@@ -95,7 +116,7 @@ export class RecordForm {
     // v0.3.3 이전 생리통 기록(서류 없음): 수정 시트에 학부모확인서 체크를 보여 주고, 저장하면 서류가 추가됨
     if (r.tag === 'periodPain' && r.div === 'injung' && !docs.length) docs = requiredDocs(r.div, r.tag);
     return {
-      date: r.date, range: false, endDate: '', no: r.no, kind: r.kind, div: r.div,
+      date: r.date, range: false, endDate: '', no: r.no, multi: false, nos: [], kind: r.kind, div: r.div,
       period: r.period, periods: [...(r.periods || [])], reason: r.reason || '', tag: r.tag || null,
       docs, confirmPain: false, confirmDup: false,
     };
@@ -103,19 +124,32 @@ export class RecordForm {
 
   id(name) { return `${this.p}-${name}`; }
 
-  // 저장할 기록들 (기간이면 날짜별로)
+  get isMulti() { return this.multiOk && !this.editId && !!this.state.multi; }
+
+  // 저장할 학생 번호들 (여러 명이면 고른 번호, 학생 수를 넘는 번호는 뺌)
+  targetNos() {
+    const s = this.state;
+    if (!this.isMulti) return [Number(s.no)];
+    const max = Number(this.settings.studentCount) || 99;
+    return [...s.nos].filter((n) => n >= 1 && n <= max).sort((a, b) => a - b);
+  }
+
+  // 저장할 기록들 (기간이면 날짜별로, 여러 명이면 학생별로)
+  // groupId 는 학생마다 따로 만든다: 서류 탭(missingDocs)이 groupId 로 한 학생의 기간 서류를 한 줄로 묶기 때문
   drafts() {
     const s = this.state;
     const dates = s.range && !this.editId ? expandRange(s.date, s.endDate) : [s.date];
-    const groupId = dates.length > 1 ? newId('g') : null;
     const original = this.editId ? store.data.records.find((r) => r.id === this.editId) : null;
-    return dates.map((date) => createRecord({
-      id: this.editId || undefined,
-      date, no: Number(s.no), kind: s.kind, div: s.div,
-      period: s.period, periods: s.periods, reason: s.reason, tag: s.tag,
-      docs: s.docs.map((d) => ({ ...d })),
-      groupId: original ? original.groupId : groupId,
-    }));
+    return this.targetNos().flatMap((no) => {
+      const groupId = dates.length > 1 ? newId('g') : null;
+      return dates.map((date) => createRecord({
+        id: this.editId || undefined,
+        date, no, kind: s.kind, div: s.div,
+        period: s.period, periods: s.periods, reason: s.reason, tag: s.tag,
+        docs: s.docs.map((d) => ({ ...d })),
+        groupId: original ? original.groupId : groupId,
+      }));
+    });
   }
 
   checks() {
@@ -124,12 +158,31 @@ export class RecordForm {
     // 기간이 여러 달에 걸치면 문구에 '이번 달' 대신 'N월'로 어느 달인지 표시
     const months = new Set(drafts.map((d) => yearMonthOf(d.date)));
     const today = months.size > 1 ? null : todayStr();
+    if (this.isMulti) return { drafts, ...this.multiChecks(records, drafts, today) };
     return {
       drafts,
       parent: checkParentNoteLimit(records, drafts, this.settings, today),
       pain: checkPeriodPainLimit(records, drafts, this.settings, today),
       dup: this.duplicates(drafts),
     };
+  }
+
+  // 여러 명: 한도·같은 날 기록을 학생마다 검사해 걸린 학생을 모두 모은다
+  multiChecks(records, drafts, today) {
+    const set = this.settings;
+    const who = (list) => list.map((x) => stuLabel(x.no)).join(', ');
+    const pIssues = parentNoteLimitIssues(records, drafts, set, today);
+    const ppIssues = periodPainLimitIssues(records, drafts, set, today);
+    const pNos = [...new Set(pIssues.map((x) => x.no))];
+    const ppNos = [...new Set(ppIssues.map((x) => x.no))];
+    const parent = pIssues.length
+      ? { ok: false, nos: pNos, message: `학부모확인서 한도(${Number(set.parentNoteLimit ?? 2)}회)를 넘는 학생: ${who(pIssues)}. 처방전·진료확인서로 바꾸거나 이 학생을 빼고 저장하세요.` }
+      : { ok: true, nos: [] };
+    const pain = ppIssues.length
+      ? { ok: false, nos: ppNos, message: `생리통 출석인정 한도(${Number(set.periodPainLimit ?? 1)}회)를 이미 쓴 학생: ${who(ppIssues)}.` }
+      : { ok: true, nos: [] };
+    const dup = this.duplicates(drafts);
+    return { parent, pain, dup };
   }
 
   // 같은 학생·같은 날짜의 다른 기록 (나이스는 하루 한 가지 마감 구분만 입력됨)
@@ -139,12 +192,16 @@ export class RecordForm {
     for (const d of drafts) {
       if (original && original.no === d.no && original.date === d.date) continue; // 원래 있던 상태는 다시 묻지 않음
       const same = store.data.records.filter((r) => r.id !== this.editId && r.no === d.no && r.date === d.date);
-      if (same.length) out.push({ date: d.date, kinds: [...new Set(same.map((r) => KINDS[r.kind].ko))] });
+      if (same.length) out.push({ no: d.no, date: d.date, kinds: [...new Set(same.map((r) => KINDS[r.kind].ko))] });
     }
     return out;
   }
 
   dupMessage(dup) {
+    if (this.isMulti) {
+      const nos = [...new Set(dup.map((x) => x.no))];
+      return `${josa(nos.map((n) => stuLabel(n)).join(', '), '은', '는')} 같은 날 이미 기록이 있습니다. 나이스에는 한 가지 구분만 입력됩니다. 그래도 저장하거나 이 학생을 빼세요.`;
+    }
     const first = dup[0];
     const kinds = first.kinds.join('·');
     const when = dup.length > 1 ? `${formatDateKo(first.date, false)} 등 ${dup.length}일에` : (first.date === this.state.date && !this.state.range ? '같은 날' : `${formatDateKo(first.date, false)}에`);
@@ -225,6 +282,16 @@ export class RecordForm {
 
   pick(no, { keepFocus = false } = {}) {
     const s = this.state;
+    if (this.isMulti) {
+      const n = Number(no);
+      if (!s.nos.includes(n)) s.nos = [...s.nos, n];
+      s.confirmPain = false; s.confirmDup = false;
+      this.q = ''; this.sIdx = -1;
+      this.live = `${josa(stuLabel(n), '을', '를')} 추가했습니다. ${s.nos.length}명 선택`;
+      this.render();
+      if (keepFocus) document.getElementById(this.id('search'))?.focus({ preventScroll: true });
+      return;
+    }
     s.no = Number(no);
     s.confirmPain = false; s.confirmDup = false;
     this.q = '';
@@ -256,6 +323,7 @@ export class RecordForm {
 
   // 학생 선택 칩 ('7번 홍길동'). 명단에 이름이 있을 때만
   chipHtml() {
+    if (this.isMulti) return '';
     const n = nameFor(this.state.no);
     return n ? `<div class="stu-chip" id="${this.id('chip')}" data-testid="stu-chip"><span class="num">${esc(this.state.no)}번</span><span class="stu-chip-name">${esc(n)}</span></div>` : '';
   }
@@ -263,7 +331,7 @@ export class RecordForm {
   searchHtml() {
     if (!rosterOn()) return '';
     const input = this.search ? `<div class="field combo-field">
-        <label class="label" for="${this.id('search')}">번호 또는 이름</label>
+        <label class="label" for="${this.id('search')}">${this.isMulti ? '번호 또는 이름으로 추가' : '번호 또는 이름'}</label>
         <input id="${this.id('search')}" class="input combo-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
           aria-controls="${this.id('sres')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done"
           data-f="nsearch" value="${esc(this.q)}" placeholder="번호 또는 이름, 초성도 가능">
@@ -271,6 +339,59 @@ export class RecordForm {
         <p class="sr-only" role="status" aria-live="polite" id="${this.id('slive')}">${esc(this.live)}</p>
       </div>` : '';
     return `${input}${this.chipHtml()}`;
+  }
+
+  // 여러 명 켜기 스위치
+  multiSwitchHtml() {
+    if (!this.multiOk || this.editId) return '';
+    return `<label class="switch">
+        <input type="checkbox" id="${this.id('multi')}" data-f="multi"${this.state.multi ? ' checked' : ''}>
+        <span class="switch-track"></span><span class="small strong">여러 명 한 번에</span>
+      </label>`;
+  }
+
+  // 여러 명: 번호판(눌러서 고르기) + 번호 붙여넣기 + 고른 학생 칩
+  multiHtml(invalid) {
+    const s = this.state;
+    const max = Number(this.settings.studentCount) || 0;
+    const nos = this.targetNos();
+    const names = rosterOn();
+    let board = '';
+    for (let n = 1; n <= max; n++) {
+      const on = s.nos.includes(n);
+      board += `<button type="button" class="chip chip-num" id="${this.id('m' + n)}" data-tog="${n}" aria-pressed="${on}" aria-label="${esc(stuLabel(n))}">${n}</button>`;
+    }
+    const chips = nos.map((n) => {
+      const nm = nameFor(n);
+      return `<button type="button" class="stu-chip stu-chip-x" data-unpick="${n}" aria-label="${esc(stuLabel(n))} 빼기"><span class="num">${n}번</span>${nm ? `<span class="stu-chip-name">${esc(nm)}</span>` : ''}${icon('close')}</button>`;
+    }).join('');
+    return `<div class="field" role="group" aria-labelledby="${this.id('mlabel')}">
+        <div class="label-row">
+          <span class="label" id="${this.id('mlabel')}">번호 <span class="num" data-testid="multi-count">${nos.length}명 선택</span></span>
+          ${nos.length ? `<button type="button" class="btn btn-ghost btn-sm" data-act="nos-clear">모두 빼기</button>` : ''}
+        </div>
+        <div class="multi-grid"${invalid ? ' aria-invalid="true"' : ''}>${board}</div>
+        <div class="row multi-paste">
+          <input id="${this.id('nospaste')}" class="input num" type="text" inputmode="text" autocomplete="off" data-f="nospaste" placeholder="번호 붙여넣기 (예: 3, 7, 12-15)" aria-label="번호 붙여넣기">
+          <button type="button" class="btn btn-secondary btn-sm" data-act="nos-add">추가</button>
+        </div>
+        ${chips ? `<div class="chips stu-chips" data-testid="multi-chips">${chips}</div>` : ''}
+        <div class="hint">학생마다 기록이 따로 저장되고, 서류도 학생별로 챙깁니다.${names ? '' : ' 설정에서 명단을 등록하면 이름도 보입니다.'}</div>
+      </div>`;
+  }
+
+  addPasted(input) {
+    const max = Number(this.settings.studentCount) || 99;
+    const { nos, bad } = parseNoList(input?.value || '', max);
+    const s = this.state;
+    const before = s.nos.length;
+    s.nos = [...new Set([...s.nos, ...nos])];
+    s.confirmPain = false; s.confirmDup = false;
+    if (input) input.value = '';
+    const added = s.nos.length - before;
+    this.render();
+    if (bad.length) toast(`알아볼 수 없는 번호: ${bad.slice(0, 5).join(', ')} (1~${max})`, { danger: true });
+    else if (added) toast(`${added}명을 추가했습니다`);
   }
 
   // ---------- 렌더 ----------
@@ -298,7 +419,7 @@ export class RecordForm {
     const painWarn = !pain.ok && s.tag === 'periodPain' && !s.confirmPain;
     const dupWarn = dup.length > 0 && !s.confirmDup;
     const errors = this.showErrors ? this.errors() : [];
-    const noInvalid = this.showErrors && !(Number(s.no) >= 1 && Number(s.no) <= set.studentCount);
+    const noInvalid = this.showErrors && (this.isMulti ? !this.targetNos().length : !(Number(s.no) >= 1 && Number(s.no) <= set.studentCount));
 
     const kindOpts = KIND_ORDER.map((k) => [k, KINDS[k].ko]);
     const divOpts = orderedDivs(set).map((d) => [d, DIVS[d].ko]); // 설정 순서 (spec 14.3)
@@ -324,10 +445,12 @@ export class RecordForm {
       const n = Number(set.periodsPerDay) || 7;
       let chips = '';
       const choices = periodChoices(s.kind, n);
-      const isWord = (i) => i === PERIOD_JO || i === PERIOD_JONG;
+      const isWord = (i) => i === PERIOD_JO || i === PERIOD_JONG || i === PERIOD_UNDECIDED;
+      // 지각은 맨 앞에 '미정' (교시를 아직 모를 때, 나이스 입력 전에 정함)
+      if (s.kind === 'late') choices.unshift(PERIOD_UNDECIDED);
       for (const i of choices) {
         const on = s.kind === 'result' ? s.periods.includes(i) : s.period === i;
-        chips += `<button type="button" class="chip chip-num${isWord(i) ? ' chip-word' : ''}" id="${this.id('p' + i)}" data-period="${i}" aria-pressed="${on}" aria-label="${periodLabel(i)}">${isWord(i) ? periodLabel(i) : i}</button>`;
+        chips += `<button type="button" class="chip chip-num${isWord(i) ? ' chip-word' : ''}" id="${this.id('p' + i)}" data-period="${i}" aria-pressed="${on}" aria-label="${i === PERIOD_UNDECIDED ? '교시 미정' : periodLabel(i)}">${isWord(i) ? periodLabel(i) : i}</button>`;
       }
       // 조회·종례는 숫자 칸보다 조금 넓게, 모두 한 줄에 둔다
       const cols = choices.map((i) => (isWord(i) ? '1.45fr' : '1fr')).join(' ');
@@ -343,14 +466,17 @@ export class RecordForm {
       return `<button type="button" class="chip" id="${this.id('qr' + i)}" data-qr="${i}" aria-pressed="${on}">${esc(q.label)}</button>`;
     }).join('');
 
+    const multi = this.isMulti;
     return `
+      ${this.multiSwitchHtml()}
       ${this.searchHtml()}
-      <div class="grid-2 form-top">
+      ${multi ? this.multiHtml(noInvalid) : ''}
+      <div class="${multi ? '' : 'grid-2 '}form-top">
         <div class="field">
           <div class="label-row"><label class="label" for="${this.id('date')}">${s.range ? '시작일' : '날짜'}</label><span class="tiny muted">${isDateStr(s.date) ? `(${weekdayKo(s.date)})` : ''}</span></div>
           <input id="${this.id('date')}" class="input num" type="date" data-f="date" value="${esc(s.date)}" required>
         </div>
-        <div class="field">
+        ${multi ? '' : `<div class="field">
           <label class="label" for="${this.id('no')}">번호</label>
           <div class="stepper"${noInvalid ? ' style="border-color: var(--color-danger)"' : ''}>
             <button type="button" class="stepper-btn" id="${this.id('dec')}" data-act="no-dec" aria-label="번호 하나 내리기">${icon('minus')}</button>
@@ -358,7 +484,7 @@ export class RecordForm {
             <button type="button" class="stepper-btn" id="${this.id('inc')}" data-act="no-inc" aria-label="번호 하나 올리기">${icon('plus')}</button>
           </div>
           <span class="sr-only" id="${this.id('nohint')}">1부터 ${set.studentCount}까지</span>
-        </div>
+        </div>`}
       </div>
       ${rangeHtml}
       <div class="field">
@@ -384,6 +510,7 @@ export class RecordForm {
           <div class="alert-actions">
             ${s.tag === 'periodPain' ? '' : '<button type="button" class="btn btn-secondary btn-sm" data-act="to-prescription">처방전으로 바꾸기</button>'}
             <button type="button" class="btn btn-secondary btn-sm" data-act="to-sago">미인정으로 바꾸기</button>
+            ${multi ? '<button type="button" class="btn btn-secondary btn-sm" data-act="drop-parent">이 학생 빼기</button>' : ''}
           </div>
         </div>
       </div>` : ''}
@@ -394,6 +521,7 @@ export class RecordForm {
           ${esc(pain.message)} 학교 규정을 확인하고 저장하세요.
           <div class="alert-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-act="confirm-pain">그래도 저장</button>
+            ${multi ? '<button type="button" class="btn btn-secondary btn-sm" data-act="drop-pain">이 학생 빼기</button>' : ''}
           </div>
         </div>
       </div>` : ''}
@@ -404,12 +532,13 @@ export class RecordForm {
           ${esc(this.dupMessage(dup))}
           <div class="alert-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-act="confirm-dup">그래도 저장</button>
+            ${multi ? '<button type="button" class="btn btn-secondary btn-sm" data-act="drop-dup">이 학생 빼기</button>' : ''}
           </div>
         </div>
       </div>` : ''}
       ${errors.length ? `<div class="error-text" role="alert">${errors.map(esc).join('<br>')}</div>` : ''}
       <div class="form-footer">
-        <button type="submit" class="btn btn-primary btn-block btn-lg" id="${this.id('save')}"${parentBlocked || painWarn || dupWarn ? ' disabled' : ''}>${this.editId ? '수정 저장' : '저장'}</button>
+        <button type="submit" class="btn btn-primary btn-block btn-lg" id="${this.id('save')}"${parentBlocked || painWarn || dupWarn ? ' disabled' : ''}>${this.editId ? '수정 저장' : multi && this.targetNos().length ? `${this.targetNos().length}명 저장` : '저장'}</button>
       </div>`;
   }
 
@@ -485,7 +614,8 @@ export class RecordForm {
     const out = [];
     const s = this.state;
     if (s.range && !this.editId && !expandRange(s.date, s.endDate).length) out.push('종료일을 확인하세요. 주말만 고르면 저장할 수 없습니다.');
-    const d = this.drafts()[0] || createRecord({ date: s.date, no: Number(s.no), kind: s.kind, div: s.div });
+    if (this.isMulti && !this.targetNos().length) out.push('학생을 한 명 이상 고르세요.');
+    const d = this.drafts()[0] || createRecord({ date: s.date, no: this.isMulti ? 1 : Number(s.no), kind: s.kind, div: s.div });
     for (const m of validateRecord(d, this.settings)) if (!out.includes(m)) out.push(m);
     return out;
   }
@@ -498,6 +628,19 @@ export class RecordForm {
     if (!t || !this.el.contains(t)) return;
     const s = this.state;
     if (!t.dataset.act || !t.dataset.act.startsWith('confirm-')) { s.confirmPain = false; s.confirmDup = false; }
+    if (t.dataset.tog) {
+      const n = Number(t.dataset.tog);
+      s.nos = s.nos.includes(n) ? s.nos.filter((x) => x !== n) : [...s.nos, n];
+      this.render();
+      return;
+    }
+    if (t.dataset.unpick) {
+      const n = Number(t.dataset.unpick);
+      s.nos = s.nos.filter((x) => x !== n);
+      this.render();
+      toast(`${josa(stuLabel(n), '을', '를')} 뺐습니다`);
+      return;
+    }
     if (t.dataset.segValue) {
       const name = t.closest('[data-seg]').dataset.seg;
       const v = t.dataset.segValue;
@@ -555,6 +698,17 @@ export class RecordForm {
       s.div = 'sago'; s.tag = null; s.docs = [];
       this.render();
       document.getElementById(this.id('div-sago'))?.focus();
+    } else if (act === 'nos-clear') {
+      s.nos = [];
+      this.render();
+    } else if (act === 'nos-add') {
+      this.addPasted(this.el.querySelector(`#${this.id('nospaste')}`));
+    } else if (act === 'drop-parent' || act === 'drop-pain' || act === 'drop-dup') {
+      const c = this.checks();
+      const drop = act === 'drop-dup' ? c.dup.map((x) => x.no) : (act === 'drop-parent' ? c.parent : c.pain).nos || [];
+      s.nos = s.nos.filter((n) => !drop.includes(n));
+      this.render();
+      toast(`${new Set(drop).size}명을 뺐습니다`);
     } else if (act === 'confirm-pain' || act === 'confirm-dup') {
       // 보이는 확인형 경고(생리통 한도, 같은 날 기록)를 한 번에 확인
       s.confirmPain = true;
@@ -610,7 +764,16 @@ export class RecordForm {
   onChange(e) {
     const f = e.target.dataset.f;
     const s = this.state;
-    if (f === 'date' || f === 'endDate' || f === 'range' || f === 'no') { s.confirmPain = false; s.confirmDup = false; }
+    if (f === 'date' || f === 'endDate' || f === 'range' || f === 'no' || f === 'multi') { s.confirmPain = false; s.confirmDup = false; }
+    if (f === 'multi') {
+      s.multi = e.target.checked;
+      // 켜면 지금 고른 학생을 첫 학생으로, 끄면 첫 학생을 번호 칸으로
+      if (s.multi) { s.nos = Number(s.no) >= 1 ? [Number(s.no)] : []; } else { s.no = s.nos[0] || ''; s.nos = []; }
+      this.q = ''; this.sIdx = -1;
+      this.render();
+      return;
+    }
+    if (f === 'nospaste') { if (e.target.value.trim()) this.addPasted(e.target); return; }
     if (f === 'date') { s.date = e.target.value || todayStr(); if (s.endDate && s.endDate < s.date) s.endDate = s.date; this.render(); }
     else if (f === 'endDate') { s.endDate = e.target.value; this.render(); }
     else if (f === 'range') { s.range = e.target.checked; if (s.range && !s.endDate) s.endDate = s.date; this.render(); }
@@ -637,7 +800,8 @@ export class RecordForm {
     if (dup.length && !this.state.confirmDup) { this.render(); return; }
     const failMsg = '이 기기에 저장하지 못했습니다. 저장 공간을 확인하세요.';
     const first = drafts[0];
-    const label = `${stuLabel(first.no)} ${describeKind(first)}`;
+    const multiNos = this.isMulti ? this.targetNos() : null;
+    const label = multiNos ? `${multiNos.length}명 ${describeKind(first)}` : `${stuLabel(first.no)} ${describeKind(first)}`;
     if (this.editId) {
       const { id, createdAt, groupId, neis, ...fields } = first;
       if (!updateRecord(this.editId, fields)) { toast(failMsg, { danger: true }); return; }
@@ -649,7 +813,17 @@ export class RecordForm {
     const now = new Date().toISOString();
     for (const d of drafts) d.docs = d.docs.map((x) => ({ ...x, updatedAt: x.updatedAt || now }));
     if (!addRecords(drafts)) { toast(failMsg, { danger: true }); return; }
-    toast(drafts.length > 1 ? `${label} ${drafts.length}일 기록을 저장했습니다` : `${label} 기록을 저장했습니다`);
+    if (multiNos) {
+      // 여러 명: 방금 만든 기록을 한꺼번에 지우는 되돌리기
+      const ids = drafts.map((d) => d.id);
+      const days = drafts.length / multiNos.length;
+      toast(`${label} 기록 ${drafts.length}건을 저장했습니다${days > 1 ? ` (${days}일씩)` : ''}`, {
+        action: '되돌리기',
+        onAction: () => { deleteRecords(ids); toast(`${drafts.length}건 저장을 취소했습니다`); },
+      });
+    } else {
+      toast(drafts.length > 1 ? `${label} ${drafts.length}일 기록을 저장했습니다` : `${label} 기록을 저장했습니다`);
+    }
     this.state = this.blank(this.state);
     this.q = ''; this.sIdx = -1; this.live = '';
     this.showErrors = false;

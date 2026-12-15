@@ -35,8 +35,12 @@ export const NEIS_DIVS = ['ill', 'sago', 'etc', 'injung'];
 // 교시 칸 값: 0 = 조회, 1~N = N교시, 99 = 종례 (나이스 표의 jo / gyo1~ / jong 칸)
 export const PERIOD_JO = 0;
 export const PERIOD_JONG = 99;
+// 지각 교시 미정: 앱에서만 쓰는 임시 값. 나이스에 넣기 전에 정해야 함.
+// null(고르지 않음)과 구별하려고 -1을 쓴다. 옛 확장은 -1을 '교시 범위 밖'으로 보고 입력하지 않고 건너뛴다.
+export const PERIOD_UNDECIDED = -1;
 export function periodLabel(p) {
   const n = Number(p);
+  if (n === PERIOD_UNDECIDED) return '미정';
   if (n === PERIOD_JO) return '조회';
   if (n === PERIOD_JONG) return '종례';
   return `${n}교시`;
@@ -51,7 +55,16 @@ export function periodChoices(kind, per = 7) {
   return [];
 }
 export function isValidPeriod(kind, p, per = 7) {
+  if (kind === 'late' && p === PERIOD_UNDECIDED) return true;
   return Number.isInteger(p) && periodChoices(kind, per).includes(p);
+}
+// 지각인데 교시를 아직 정하지 않은 기록
+export function isPeriodUndecided(record) {
+  return !!record && record.kind === 'late' && record.period != null && record.period !== '' && Number(record.period) === PERIOD_UNDECIDED;
+}
+// 나이스 입력 전에 정해야 하는 것이 남은 기록 (구분 미정 또는 지각 교시 미정)
+export function isUndecided(record) {
+  return !!record && (record.div === 'undecided' || isPeriodUndecided(record));
 }
 
 // 설정의 구분 순서 (settings.divOrder, spec 14.3). 잘못된 값이면 기본 순서
@@ -90,6 +103,7 @@ export function chulgyulGb(div, kind) {
 export function neisBlockReason(record) {
   if (!record) return '기록이 없습니다.';
   if (!DIVS[record.div]?.neis) return '구분이 정해지지 않았습니다.';
+  if (isPeriodUndecided(record)) return '지각 교시가 정해지지 않았습니다.';
   if (record.div === 'etc' && !String(record.reason || '').trim()) return '기타는 사유가 필요합니다.';
   return null;
 }
@@ -321,7 +335,7 @@ export function describeKind(record) {
   let s = `${divKo} ${kindKo}`;
   // 지각 N = N교시까지 없음 (지각 조회 = 조회만), 조퇴 N = N교시부터 없음 (조퇴 종례 = 종례만)
   const has = record.period != null && record.period !== '';
-  if (record.kind === 'late' && has) s += Number(record.period) === PERIOD_JO ? ' 조회만' : ` ${record.period}교시까지`;
+  if (record.kind === 'late' && has) s += Number(record.period) === PERIOD_UNDECIDED ? ' 교시 미정' : Number(record.period) === PERIOD_JO ? ' 조회만' : ` ${record.period}교시까지`;
   if (record.kind === 'early' && has) s += Number(record.period) === PERIOD_JONG ? ' 종례만' : ` ${record.period}교시부터`;
   if (record.kind === 'result' && record.periods?.length) s += ` ${periodsText(record.periods)}`;
   return s;

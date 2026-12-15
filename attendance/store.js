@@ -87,6 +87,15 @@ export function deleteRecord(id) {
     d.deleted.push({ id, deletedAt: new Date().toISOString() });
   });
 }
+// 여러 기록 한 번에 삭제 (여러 명 저장 되돌리기). 동기화·저장은 한 번
+export function deleteRecords(ids) {
+  const set = new Set(ids);
+  const at = new Date().toISOString();
+  return commit((d) => {
+    d.records = d.records.filter((r) => !set.has(r.id));
+    for (const id of set) d.deleted.push({ id, deletedAt: at });
+  });
+}
 export function restoreRecord(record) {
   return commit((d) => {
     d.deleted = d.deleted.filter((x) => x.id !== record.id);
