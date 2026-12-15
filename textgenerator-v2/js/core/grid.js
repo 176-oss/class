@@ -1,6 +1,7 @@
 // 표 작성 화면의 순수 계산: 입력 오류·맞춤법 점검, 공통 특징+개별 메모 합치기, 표에 순서대로 붙여넣기 계획.
 // 화면(views/grid.js)이 부르고, 네트워크·저장소를 직접 쓰지 않는다.
 import { checkRecord, cleanText } from './check.js';
+import { addPeriods } from './prompt.js';
 import { byteLength } from './bytes.js';
 
 // ---------- 맞춤법: 자주 틀리는 것만 (확실한 것만 담고, 모든 오류를 찾지는 못한다) ----------
@@ -96,7 +97,7 @@ export function checkCell(text, opts = {}) {
 
 /** [정리]: NEIS 문자·연속 공백 정리 + 맞춤법 고치기 */
 export function tidyText(text) {
-  return fixSpelling(cleanText(text));
+  return fixSpelling(addPeriods(cleanText(addPeriods(text)))); // 빠진 마침표도 채운다
 }
 
 // ---------- 초안 재료: 공통 특징 + 학생 메모 ----------

@@ -271,3 +271,27 @@ test('scrubMemo: 학번 꼴이 아닌 5자리 숫자(금액 등)는 그대로, �
   assert.ok(!out.includes('30503'), out);
   assert.ok(!out.includes('29999'), out);
 });
+
+test('addPeriods / tidyDraft: 빠진 마침표를 채움', async () => {
+  const { addPeriods } = await import('../js/core/prompt.js');
+  assert.equal(tidyDraft('실험을 설계함'), '실험을 설계함.');
+  assert.equal(tidyDraft('실험을 설계함\n결과를 발표함'), '실험을 설계함. 결과를 발표함.');
+  assert.equal(tidyDraft('학급 회의에서 의견을 정리함 친구들의 생각을 끝까지 들으며 배려하는 모습을 보임 맡은 일을 책임감 있게 해냄'), '학급 회의에서 의견을 정리함. 친구들의 생각을 끝까지 들으며 배려하는 모습을 보임. 맡은 일을 책임감 있게 해냄.');
+  // 이미 마침표가 있으면 글 속은 건드리지 않음 (명사형이 문장 가운데 있을 수 있음)
+  assert.equal(tidyDraft('꼼꼼함 덕분에 실험을 잘 마침. 결과를 발표함'), '꼼꼼함 덕분에 실험을 잘 마침. 결과를 발표함.');
+  assert.equal(tidyDraft('실험을 설계함.'), '실험을 설계함.');
+  assert.equal(addPeriods('질문함?'), '질문함?');
+  assert.equal(addPeriods(''), '');
+});
+
+test('buildPrompt: 문장 끝 마침표를 찍으라고 알려 줌', () => {
+  const p = buildPrompt({ area: 'club', memo: '실험 보고서를 꼼꼼히 씀', limit: 1500 });
+  assert.match(p.system, /문장 끝마다 마침표\(\.\)를 찍음/);
+  assert.match(p.system, /마침표와 쉼표는 씀/);
+});
+
+test('[정리] 단추(tidyText)도 빠진 마침표를 채움', async () => {
+  const { tidyText } = await import('../js/core/grid.js');
+  assert.equal(tidyText('실험을 설계함\n결과를 발표함'), '실험을 설계함. 결과를 발표함.');
+  assert.equal(tidyText('실험을 설계함. 결과를 발표함.'), '실험을 설계함. 결과를 발표함.');
+});

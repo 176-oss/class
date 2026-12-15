@@ -281,10 +281,14 @@ a.sync-status-text { text-decoration: underline; }
 @media (max-width: 520px) { .ev-one { grid-template-columns: 1fr; } }
 .grid-ev-on { padding: var(--sp-2); border-radius: var(--r-md); background: var(--color-accent-soft); }
 .grid-ev-note { width: 100%; min-height: 3.6rem; }
+.grid-ref-list { list-style: none; margin: 0; padding: 0; }
+.grid-ref-item { padding: var(--sp-1) var(--sp-2); border: var(--bw) solid var(--color-border); border-radius: var(--r-md); }
+.grid-ref-text { width: 100%; min-height: 8rem; }
 .assign-list { list-style: none; margin: 0; padding: var(--sp-1); max-height: 24rem; overflow-y: auto; border: var(--bw) solid var(--color-border); border-radius: var(--r-md); }
 .assign-row { padding: var(--sp-1) 0; border-bottom: var(--bw) solid var(--color-border); }
 .assign-row:last-child { border-bottom: 0; }
-.assign-chips { flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); }
+.assign-chips { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.assign-chip { display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 0; }
 .assign-chip.is-blocked { color: var(--color-text-muted, #888); text-decoration: line-through; }
 .grid-ev-chosen { list-style: none; margin: 0; padding: 0; }
 .grid-ev-list { list-style: none; margin: 0; padding: var(--sp-1) var(--sp-2); max-height: 14rem; overflow-y: auto; border: 1px solid var(--color-border); border-radius: var(--r-md); }

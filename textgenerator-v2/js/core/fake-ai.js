@@ -1,7 +1,7 @@
 // 가짜 AI (개발용). 실제 호출 없이 프롬프트의 메모 부분을 읽어 명사형 문장 JSON 을 돌려준다.
 // 결정적: 같은 입력이면 같은 출력. 후보끼리는 문장 순서와 마무리 문장이 다르다.
 
-import { INSUFFICIENT_TEXT, extractMemo, extractCount, extractRefine } from './prompt.js';
+import { INSUFFICIENT_TEXT, extractMemo, extractCount, extractRefine } from './prompt.js'; // 참고 자료 표시: <참고자료> ... </참고자료>
 import { STYLE_SUMMARY_MARK, EXAMPLE_OPEN, EXAMPLE_CLOSE } from './style.js';
 
 function sleep(ms, signal) {
@@ -135,7 +135,9 @@ export async function fakeGenerate(prompt, { delayMs = 300, signal } = {}) {
   if (refine) return { text: JSON.stringify({ drafts: [fakeRefine(refine.text, refine.request, extractMemo(user))] }), model: 'fake' };
   // 행사마다 적은 '이 행사에서 한 활동'도 글감으로 쓴다
   const notes = [...String(user ?? '').matchAll(/ — 이 행사에서 한 활동: ([^\n]+)/g)].map((m) => m[1].trim());
-  const memo = [extractMemo(user), ...notes].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ');
+  // 올린 참고 파일의 글도 앞부분만 글감으로 쓴다
+  const refs = [...String(user ?? '').matchAll(/<참고자료>\n([\s\S]*?)\n<\/참고자료>/g)].map((m) => m[1].replace(/\s+/g, ' ').trim().slice(0, 120));
+  const memo = [extractMemo(user), ...notes, ...refs].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ');
   const count = extractCount(user);
   const traitLine = (String(user ?? '').match(/\[드러낼 모습\] ([^\n]+)/) || [])[1];
   if (traitLine && memo.replace(/\s+/g, '').length < 30) {

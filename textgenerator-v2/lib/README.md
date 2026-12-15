@@ -5,6 +5,7 @@
 | 파일 | 이름 | 버전 | 라이선스 | 받은 곳 |
 |---|---|---|---|---|
 | `fonts/IBMPlexSansKR-Regular.woff2` (400), `-Medium.woff2` (500), `-SemiBold.woff2` (600) | IBM Plex Sans KR | 1.1.0 | SIL Open Font License 1.1 (`fonts/OFL-LICENSE.txt`) | npm `@ibm/plex-sans-kr` 1.1.0, `fonts/complete/woff2/hinted/` (2026-11-07) |
+| `pdfjs/pdf.min.mjs`, `pdfjs/pdf.worker.min.mjs`, `pdfjs/cmaps/` (한국어 CMap만) | PDF.js (pdfjs-dist) | 6.5.438 | Apache License 2.0 (`pdfjs/LICENSE.txt`, CMap은 `pdfjs/cmaps/LICENSE`) | npm `pdfjs-dist` 6.5.438, `build/`와 `cmaps/` (2026-12-15). 참고 파일(PDF)에서 글을 꺼낼 때만 불러옵니다 |
 
 엑셀 처리용 SheetJS(0.18.5)는 저장소 공용 폴더 `../lib/xlsx.full.min.js`를 그대로 씁니다 (선생님 결정, 2026-11-07). 버전과 출처는 저장소 루트의 `lib/README.md`에 있습니다.
 
