@@ -504,7 +504,7 @@ export async function summarizeStyle({
  * 작성 표 AI 점검: 최종본(text)의 이름·학번·반 번호를 가리고 보낸 뒤 지적 목록으로.
  * @returns {Promise<Array<{ kind: 'ai', message, original, fix? }>>}
  */
-export async function aiCheck({ record, text, studentName = '', roster = [], settings = {}, apiKey, fake, fetchImpl, signal, timeoutMs } = {}) {
+export async function aiCheck({ record, text, studentName = '', roster = [], settings = {}, apiKey, fake, fetchImpl, signal, timeoutMs, eventLabels = [] } = {}) {
   const people = peopleOf(roster, record, studentName);
   const sent = scrubMemo(text, people);
   const prompt = buildCheckPrompt({ text: sent, area: record?.area, subject: record?.subject, school: settings?.schoolLevel });
@@ -513,5 +513,5 @@ export async function aiCheck({ record, text, studentName = '', roster = [], set
   }
   const useFake = fake ?? Boolean(settings?.devFakeAI);
   const raw = useFake ? fakeCheck(sent) : (await callGemini({ models: settings?.models, latest: settings?.modelsAuto !== false, skip: paidModels(settings?.modelCheck), apiKey, prompt, fetchImpl: fetchImpl ?? globalThis.fetch, timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS, signal })).text;
-  return toCheckIssues(parseCheckResponse(raw, sent), text);
+  return toCheckIssues(parseCheckResponse(raw, sent), text, { labels: eventLabels });
 }

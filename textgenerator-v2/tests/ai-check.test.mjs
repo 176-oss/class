@@ -44,3 +44,28 @@ test('aiCheck: 이름·학번을 가리고 보내며, 가짜 AI 답을 지적으
   const fake = await aiCheck({ record: { studentId: '10101', area: 'career' }, text: '진로 탐색 활동에 참여함. 할수 있음.', fake: true });
   assert.ok(fake.length >= 1 && fake.every((i) => i.kind === 'ai'));
 });
+
+test('AI 점검: 행사 표기(이름·날짜)를 바꾸거나 빼는 고침은 버림, 프롬프트에도 금지', async () => {
+  const { keepsEventLabels, diffWords } = await import('../js/core/ai-check.js');
+  const text = '체육대회(2026.05.14.)에서 반 계주 선수로 참여함. 1학기 학급 자치회 조직(2026.03.10.)에 참여함. 할수 있음.';
+  const labels = ['체육대회(2026.05.14.)', '1학기 학급 자치회 조직(2026.03.10.)'];
+  const res = {
+    spelling: [
+      { original: '할수', suggestion: '할 수', reason: '띄어쓰기' },
+      { original: '학급 자치회', suggestion: '학급자치회', reason: '붙여 씀' },
+    ],
+    area: [], listing: [],
+    rewrites: [
+      { original: '체육대회(2026.05.14.)에서 반 계주 선수로 참여함.', suggestion: '체육대회에서 반 계주 선수로 참여함.' },
+      { original: '체육대회(2026.05.14.)에서 반 계주 선수로 참여함.', suggestion: '체육대회(2026.05.14.)에서 반 계주 선수로 끝까지 달림.' },
+    ],
+  };
+  const issues = toCheckIssues(res, text, { labels });
+  assert.deepEqual(issues.map((i) => i.fix || i.message).sort(), ['체육대회(2026.05.14.)에서 반 계주 선수로 끝까지 달림.', '할 수'].sort());
+  // 행사 목록이 없어도 날짜 괄호는 지킴
+  assert.equal(keepsEventLabels(text, '(2026.03.10.)', '', []), false);
+  assert.equal(keepsEventLabels(text, '할수', '할 수', labels), true);
+  assert.match(buildCheckPrompt({ text, area: 'autonomy' }).system, /행사 이름, 날짜, 괄호를 절대 바꾸거나 빼거나/);
+  // 바뀐 곳 표시
+  assert.deepEqual(diffWords('할수 있음.', '할 수 있음.').filter((d) => d.t !== 'same'), [{ t: 'del', s: '할수 ' }, { t: 'ins', s: '할 수 ' }]);
+});
