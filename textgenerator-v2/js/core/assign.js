@@ -33,10 +33,29 @@ export function parseAbsentDates(text, year) {
   return { ranges, bad };
 }
 
-/** 결석 기간과 겹치는 행사인지 */
-export function isBlocked(event, ranges) {
+/** 결석 기간과 겹치는 행사인지. missed: 행사 목록에서 '빠짐'으로 체크한 행사 id 묶음 (Set 또는 배열) */
+export function isBlocked(event, ranges, missed) {
+  if (missed && event?.id != null && (missed instanceof Set ? missed.has(event.id) : Array.isArray(missed) && missed.includes(event.id))) return true;
   const r = dateRange(event?.date);
   return !!r && (Array.isArray(ranges) ? ranges : []).some((a) => overlaps(r, a));
+}
+
+/**
+ * 행사마다 빠진 학생 (설정 eventAbsent: 행사 id -> [학번]) -> 이 학생이 빠진 행사 id 묶음
+ */
+export function missedEvents(eventAbsent, studentId) {
+  const out = new Set();
+  for (const [id, list] of Object.entries(eventAbsent || {})) if (Array.isArray(list) && list.map(String).includes(String(studentId))) out.add(id);
+  return out;
+}
+
+/** 행사 하나에서 학생을 빠짐으로 넣거나 뺀다. 빈 행사는 지운다. 새 객체를 돌려준다 */
+export function toggleEventAbsent(eventAbsent, eventId, studentId, on) {
+  const next = { ...(eventAbsent || {}) };
+  const cur = new Set((next[eventId] || []).map(String));
+  if (on) cur.add(String(studentId)); else cur.delete(String(studentId));
+  if (cur.size) next[eventId] = [...cur].sort(); else delete next[eventId];
+  return next;
 }
 
 /**
@@ -83,7 +102,7 @@ export function seededRandom(seed) {
 
 /**
  * 행사 배정: 학생마다 결석한 날 행사를 빼고 k 개를 고른다. 적게 배정된 행사부터 골라 학생끼리 고르게 섞는다.
- * students: [{ id, ranges }] (id 는 기록 id), events: [{ id, date }] (고른 행사, 날짜순)
+ * students: [{ id, ranges, missed }] (id 는 기록 id, missed 는 빠진 행사 id 묶음), events: [{ id, date }] (고른 행사, 날짜순)
  * 반환 Map(id -> [행사 id], 행사는 날짜순)
  */
 export function assignEvents(students, events, k, random = Math.random) {
@@ -96,7 +115,7 @@ export function assignEvents(students, events, k, random = Math.random) {
   const list = [...(Array.isArray(students) ? students : [])];
   for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
   for (const st of list) {
-    const ok = evs.filter((e) => !isBlocked(e, st.ranges));
+    const ok = evs.filter((e) => !isBlocked(e, st.ranges, st.missed));
     const pool = ok.map((e) => ({ e, r: random() })).sort((a, b) => (used.get(a.e.id) - used.get(b.e.id)) || (a.r - b.r));
     const pick = pool.slice(0, want).map((x) => x.e.id);
     for (const id of pick) used.set(id, used.get(id) + 1);
@@ -109,7 +128,7 @@ export function assignEvents(students, events, k, random = Math.random) {
  * 한 학생이 쓸 행사: 배정이 있으면 그것, 없으면 고른 행사 모두. 어느 쪽이든 결석한 날 행사는 뺀다.
  * chosen: 고른 행사 [{ id, date, ... }], assigned: 행사 id 배열 또는 undefined
  */
-export function eventsForStudent(chosen, assigned, ranges) {
+export function eventsForStudent(chosen, assigned, ranges, missed) {
   const base = Array.isArray(assigned) ? chosen.filter((e) => assigned.includes(e.id)) : chosen;
-  return base.filter((e) => !isBlocked(e, ranges));
+  return base.filter((e) => !isBlocked(e, ranges, missed));
 }

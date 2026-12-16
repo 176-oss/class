@@ -8,7 +8,7 @@ import { AREA_LABELS, STATUS_LABELS, TRAITS_BY_AREA, KIND_LABELS, newCandidate, 
 import { byteLength, byteLevel } from '../core/bytes.js';
 import { angleFor } from '../core/prompt.js';
 import { readRefFile, REF_ACCEPT, RefFileError } from '../ref-io.js';
-import { parseAbsentDates, parseAbsentPaste, assignEvents, eventsForStudent, isBlocked } from '../core/assign.js';
+import { parseAbsentDates, parseAbsentPaste, assignEvents, eventsForStudent, isBlocked, missedEvents, toggleEventAbsent } from '../core/assign.js';
 import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
 import { diffWords } from '../core/ai-check.js';
 import { pickExamples } from '../core/style.js';
@@ -31,7 +31,6 @@ const G = {
   evPickOpen: null, // 패널 '행사 고르기' 펼침 (null: 고른 행사가 없을 때만 펼침)
   evK: 2, // 학생별 배정: 학생당 행사 수
   evAssign: new Map(), // 기록 id -> 배정한 행사 id 배열 (없으면 고른 행사 모두)
-  absent: new Map(), // 학번 -> 결석한 날 (글, 예: '2026.05.14., 2026.06.10.') 이 날 행사는 그 학생 글에 넣지 않음
   assignOpen: null,
   traits: new Set(),
   targetBytes: null, // 목표 바이트 (null 이면 영역 한도의 70%)
@@ -82,10 +81,26 @@ const schoolEvents = () => store.state.settings?.events?.[G.area] || [];
 const eventsOf = (cls) => { const a = schoolEvents(); const ids = new Set(a.map((e) => e.id)); return [...a, ...(liveCls(cls)?.events?.[G.area] || []).filter((e) => !ids.has(e.id))]; };
 const writeSchoolEvents = (list) => store.updateSettings({ events: { ...(store.state.settings?.events || {}), [G.area]: list } });
 const newEventId = () => `e_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-const absentRanges = (studentId) => parseAbsentDates(G.absent.get(studentId) || '', store.state.settings?.schoolYear).ranges;
+// 결석 기록 (저장): settings.absentDates 학번 -> 결석한 날 글, settings.eventAbsent 행사 id -> 빠진 학번 배열
+const absentText = (sid) => (store.state.settings?.absentDates || {})[sid] || '';
+const absentRanges = (studentId) => parseAbsentDates(absentText(studentId), store.state.settings?.schoolYear).ranges;
+const eventAbsent = () => store.state.settings?.eventAbsent || {};
+const missedOf = (sid) => missedEvents(eventAbsent(), sid);
+function saveAbsentDates(patch) {
+  const next = { ...(store.state.settings?.absentDates || {}) };
+  for (const [sid, v] of Object.entries(patch)) { const t = String(v ?? '').trim(); if (t) next[sid] = t; else delete next[sid]; }
+  quietNotes = true;
+  store.updateSettings({ absentDates: next });
+  quietNotes = false;
+}
+function setEventAbsent(eventId, sid, on) {
+  quietNotes = true;
+  store.updateSettings({ eventAbsent: toggleEventAbsent(eventAbsent(), eventId, sid, on) });
+  quietNotes = false;
+}
 // 이 학생이 쓸 행사: 고른 행사 가운데 배정한 것(배정이 없으면 모두), 결석한 날 행사는 뺀다
 const pickedEventList = (row) => (EVENT_AREAS.includes(G.area)
-  ? eventsForStudent(eventsOf(row?.cls).filter((e) => G.evIds.has(e.id)), G.evAssign.get(row?.rec?.id), absentRanges(row?.student?.studentId))
+  ? eventsForStudent(eventsOf(row?.cls).filter((e) => G.evIds.has(e.id)), G.evAssign.get(row?.rec?.id), absentRanges(row?.student?.studentId), missedOf(row?.student?.studentId))
   : []);
 // '이 행사에서 한 활동'은 행사마다 저장해 두고 다음에 그 행사를 고르면 다시 보여 준다 (settings.eventNotes, 행사 id -> 글)
 const savedNotes = () => store.state.settings?.eventNotes || {};
@@ -189,7 +204,23 @@ function aiResult(id, ref) {
   const open = got.issues.filter((i) => !i.done && cur.includes(i.original));
   return { ...got, open };
 }
-// 바뀐 곳 표시: 지운 글은 줄을 긋고, 더한 글은 밑줄
+// 고친 글에서 고친 곳을 형광펜으로: 지금 글에 남아 있는 고친 조각(a.to)을 <mark> 로 감싼다
+const markApplied = (text, applied) => {
+  const spans = [];
+  for (const a of applied || []) {
+    if (!a.to) continue;
+    let at = text.indexOf(a.to);
+    while (at >= 0 && spans.some((x) => at < x.end && x.start < at + a.to.length)) at = text.indexOf(a.to, at + 1);
+    if (at >= 0) spans.push({ start: at, end: at + a.to.length });
+  }
+  spans.sort((x, y) => x.start - y.start);
+  const out = [];
+  let pos = 0;
+  for (const x of spans) { out.push(text.slice(pos, x.start), h('mark', { class: 'hl' }, text.slice(x.start, x.end))); pos = x.end; }
+  out.push(text.slice(pos));
+  return { nodes: out, n: spans.length };
+};
+// 바뀐 곳 표시: 지운 글은 흐리게 줄을 긋고, 더한 글은 형광펜
 const diffEl = (from, to) => {
   const parts = diffWords(from, to);
   return h('span', { class: 'ai-diff' }, parts.map((d, k) => (d.t === 'same' ? d.s : [
@@ -229,7 +260,9 @@ function aiItems(id, row, ref, locked, view) {
         setText(now.replace(a.to, a.from), '고친 곳을 되돌렸습니다');
       },
     }, '되돌리기') : null));
-  return [...items, ...log];
+  const marked = markApplied(cur, got.applied);
+  const view2 = marked.n ? h('li', { class: 'ai-marked' }, h('div', { class: 'small muted' }, `고친 글 (형광펜이 고친 곳 ${marked.n}군데)`), h('p', { class: 'ai-marked-text' }, marked.nodes)) : null;
+  return view2 ? [view2, ...items, ...log] : [...items, ...log]; // 고친 글은 맨 앞에 (목록이 길어 잘려도 보이게)
 }
 
 function runAiCheck() {
@@ -1008,6 +1041,7 @@ function showEvents() {
   let editId = null;
   let editError = '';
   let editDraft = null; // 오류가 나도 적던 글을 지킨다
+  let absId = null; // [결석]을 펼친 행사
   const afterChange = () => { renderList(); renderBar(); if (G.panel) renderPanel(); updateAdd(); };
 
   // ---------- 목록 ----------
@@ -1045,20 +1079,53 @@ function showEvents() {
         h('button', { type: 'button', class: 'btn btn-primary btn-sm', id: 'ev-edit-save', onclick: () => saveEdit(e, dateIn, nameIn) }, '저장'),
         h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: cancel }, '취소')));
   }
+  // 행사마다 빠진 학생 체크 (반별). 저장해 두고, 그 학생 글에는 이 행사를 넣지 않는다
+  function absRow(e) {
+    const gone = new Set((eventAbsent()[e.id] || []).map(String));
+    const groups = classesForArea().map((cls) => {
+      const list = store.studentsOf(cls);
+      if (!list.length) return null;
+      return h('fieldset', { class: 'ev-abs-class' },
+        h('legend', { class: 'small' }, `${cls.name}${cls.subject ? ` (${cls.subject})` : ''}`),
+        h('div', { class: 'ev-abs-grid' }, list.map((st) => {
+          const sid = String(st.studentId);
+          const id = `ev-abs-${e.id}-${sid}`;
+          return h('label', { class: ['check-row', 'small', 'ev-abs-chip', gone.has(sid) && 'is-on'], for: id },
+            h('input', { type: 'checkbox', id, checked: gone.has(sid), onchange: (ev) => {
+              setEventAbsent(e.id, sid, ev.target.checked);
+              renderList(); if (G.panel) renderPanel();
+              document.getElementById(id)?.focus();
+            } }),
+            h('span', {}, `${Number(sid.slice(3)) || ''} ${st.name}`));
+        })));
+    }).filter(Boolean);
+    return h('tr', { class: 'ev-abs-row' }, h('td', { colspan: '3' },
+      h('div', { class: 'stack gap-1' },
+        h('div', { class: 'row-between' }, h('strong', { class: 'small' }, `${eventLabel(e)}에 빠진 학생 (결석·불참)`),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { absId = null; renderList(); document.querySelector(`[data-ev-abs="${e.id}"]`)?.focus(); } }, '접기')),
+        groups.length ? groups : h('p', { class: 'small muted' }, '이 영역에 학생 명단이 없습니다.'),
+        h('p', { class: 'hint' }, '체크한 학생의 글에는 이 행사를 넣지 않습니다. 체크는 바로 저장되고 다음에도 남습니다.'))));
+  }
   function viewRow(e) {
-    return h('tr', { class: fresh.has(e.id) ? 'ev-new' : null },
+    const goneN = (eventAbsent()[e.id] || []).length;
+    const open = absId === e.id;
+    return [h('tr', { class: fresh.has(e.id) ? 'ev-new' : null },
       h('td', { class: 'nowrap' }, e.date),
       h('td', {}, e.name),
       h('td', { class: 'nowrap' },
+        h('button', { type: 'button', class: ['btn', 'btn-ghost', 'btn-sm', goneN && 'ev-abs-has'], 'data-ev-abs': e.id, 'aria-expanded': String(open),
+          'aria-label': `${eventLabel(e)} 결석한 학생 체크${goneN ? ` (${goneN}명)` : ''}`,
+          onclick: () => { absId = open ? null : e.id; renderList(); document.querySelector(`[data-ev-abs="${e.id}"]`)?.focus(); } }, goneN ? `결석 ${goneN}명` : '결석'),
         h('button', { type: 'button', class: 'icon-btn', 'data-ev-edit': e.id, title: '고치기', 'aria-label': `${eventLabel(e)} 고치기`, onclick: () => { editId = e.id; editError = ''; editDraft = null; renderList(); } }, icon('edit')),
         h('button', { type: 'button', class: 'icon-btn', title: '지우기', 'aria-label': `${eventLabel(e)} 지우기`, onclick: () => {
           const before = schoolEvents();
           writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id); delete G.evNotes[e.id];
           if (savedNotes()[e.id]) { const rest = { ...savedNotes() }; delete rest[e.id]; store.updateSettings({ eventNotes: rest }); }
+          if (eventAbsent()[e.id]) { const rest = { ...eventAbsent() }; delete rest[e.id]; store.updateSettings({ eventAbsent: rest }); }
           undo = { before, msg: `행사를 지웠습니다: ${eventLabel(e)}` };
           afterChange();
           document.getElementById('ev-search')?.focus();
-        } }, icon('trash'))));
+        } }, icon('trash')))), open ? absRow(e) : null];
   }
   function renderList() {
     const all = schoolEvents();
@@ -1076,7 +1143,7 @@ function showEvents() {
         } }, icon('trash'), '모두 지우기')) : null,
       shown.length
         ? h('div', { class: 'table-wrap ev-table-wrap' }, h('table', { class: 'table ev-table' },
-          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, '날짜'), h('th', { scope: 'col' }, '행사'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, '고치기·지우기')))),
+          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, '날짜'), h('th', { scope: 'col' }, '행사'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, '결석·고치기·지우기')))),
           h('tbody', {}, shown.map((e) => (e.id === editId ? editRow(e) : viewRow(e))))))
         : h('p', { class: 'small muted' }, all.length ? '찾는 행사가 없습니다.' : '아직 등록된 행사가 없습니다. 아래 \'행사 더하기\'로 넣어 주세요.'),
       all.length ? h('p', { class: 'small muted ev-count' }, `${q ? `${all.length}개 중 ${shown.length}개` : `${label} 행사 ${all.length}개 (날짜순)`}${fresh.size ? ' · 노란 줄은 방금 넣은 행사' : ''}`) : null);
@@ -1238,7 +1305,7 @@ function showEvents() {
     title: `${label} 행사 목록`,
     wide: true,
     body: [
-      h('p', { class: 'small' }, '모든 반이 함께 쓰는 학교 행사 목록입니다. 학생 패널의 \'행사\'에서 이 목록을 골라 초안에 넣습니다. 연필 단추로 날짜와 이름을 고칩니다 (Enter 저장, Esc 취소).'),
+      h('p', { class: 'small' }, '모든 반이 함께 쓰는 학교 행사 목록입니다. 학생 패널의 \'행사\'에서 이 목록을 골라 초안에 넣습니다. 연필 단추로 날짜와 이름을 고칩니다 (Enter 저장, Esc 취소). 행사를 넣은 뒤 [결석]을 눌러 그 행사에 빠진 학생을 체크하면 그 학생 글에는 그 행사를 쓰지 않습니다 (저장됨).'),
       listHost,
       addBox,
     ],
@@ -1377,14 +1444,14 @@ function assignBox(sel, chosen) {
   const year = store.state.settings?.schoolYear;
   const ids = chosen.map((e) => e.id);
   const assignedN = sel.filter((r) => G.evAssign.has(r.rec.id)).length;
-  const absentN = sel.filter((r) => (G.absent.get(r.student.studentId) || '').trim()).length;
+  const absentN = sel.filter((r) => absentText(r.student.studentId).trim() || chosen.some((e) => missedOf(r.student.studentId).has(e.id))).length;
   const keepOpen = () => { G.assignOpen = true; };
   const kIn = h('input', { class: 'input', type: 'number', id: 'gp-ev-k', min: '1', max: String(Math.max(1, chosen.length)), value: String(Math.min(G.evK, chosen.length) || 1), style: 'width: 5rem',
     onchange: (e) => { const v = Math.floor(Number(e.target.value)); if (v >= 1) G.evK = v; } });
   const randomize = () => {
     const k = Math.min(Math.max(1, Math.floor(Number(kIn.value) || G.evK)), chosen.length);
     G.evK = k;
-    const out = assignEvents(sel.map((r) => ({ id: r.rec.id, ranges: absentRanges(r.student.studentId) })), chosen, k);
+    const out = assignEvents(sel.map((r) => ({ id: r.rec.id, ranges: absentRanges(r.student.studentId), missed: missedOf(r.student.studentId) })), chosen, k);
     for (const [id, list] of out) G.evAssign.set(id, list);
     const short = sel.filter((r) => (out.get(r.rec.id) || []).length < k).length;
     keepOpen(); renderPanel(); updateMakeButtons();
@@ -1396,7 +1463,7 @@ function assignBox(sel, chosen) {
   const pasteErr = h('p', { class: 'hint form-error', role: 'alert' });
   const applyPaste = () => {
     const { byId, errors } = parseAbsentPaste(paste.value, sel.map((r) => r.student), year);
-    for (const [sid, text] of byId) G.absent.set(sid, text);
+    if (byId.size) saveAbsentDates(Object.fromEntries(byId));
     keepOpen(); renderPanel();
     if (byId.size) toast(`${byId.size}명의 결석한 날을 넣었습니다`);
     if (errors.length) { const p = document.getElementById('gp-absent-err'); if (p) p.textContent = errors.slice(0, 5).join(' / ') + (errors.length > 5 ? ` 외 ${errors.length - 5}줄` : ''); }
@@ -1405,21 +1472,22 @@ function assignBox(sel, chosen) {
   const rowsEl = sel.map((r) => {
     const sid = r.student.studentId;
     const ranges = absentRanges(sid);
+    const missed = missedOf(sid);
     const mine = G.evAssign.get(r.rec.id);
-    const using = eventsForStudent(chosen, mine, ranges).map((e) => e.id);
-    const absentIn = h('input', { class: 'input', type: 'text', id: `gp-absent-${sid}`, value: G.absent.get(sid) || '', placeholder: '결석한 날 (예: 5/14)', 'aria-label': `${r.student.name} 결석한 날`,
+    const using = eventsForStudent(chosen, mine, ranges, missed).map((e) => e.id);
+    const absentIn = h('input', { class: 'input', type: 'text', id: `gp-absent-${sid}`, value: absentText(sid), placeholder: '결석한 날 (예: 5/14)', 'aria-label': `${r.student.name} 결석한 날`,
       onchange: (e) => {
         const v = e.target.value.trim();
         const { bad } = parseAbsentDates(v, year);
         if (bad.length) { e.target.setAttribute('aria-invalid', 'true'); toast(`날짜를 읽지 못했습니다: ${bad.join(', ')}`, { danger: true }); return; }
         e.target.removeAttribute('aria-invalid');
-        if (v) G.absent.set(sid, v); else G.absent.delete(sid);
+        saveAbsentDates({ [sid]: v });
         keepOpen(); renderPanel(); document.getElementById(`gp-absent-${sid}`)?.focus();
       } });
     const chips = chosen.map((e) => {
-      const blocked = isBlocked(e, ranges);
+      const blocked = isBlocked(e, ranges, missed);
       const on = using.includes(e.id);
-      return h('label', { class: ['check-row', 'small', 'assign-chip', blocked && 'is-blocked'], for: `gp-asg-${r.rec.id}-${e.id}`, title: blocked ? '결석한 날 행사라 쓰지 않음' : '' },
+      return h('label', { class: ['check-row', 'small', 'assign-chip', blocked && 'is-blocked'], for: `gp-asg-${r.rec.id}-${e.id}`, title: blocked ? '결석했거나 빠진 행사라 쓰지 않음 (행사 목록의 [결석]에서 고침)' : '' },
         h('input', { type: 'checkbox', id: `gp-asg-${r.rec.id}-${e.id}`, checked: on, disabled: blocked,
           onchange: (ev) => {
             const cur = new Set(G.evAssign.get(r.rec.id) || ids);
@@ -1438,7 +1506,7 @@ function assignBox(sel, chosen) {
   return h('details', { id: 'gp-assign', open, ontoggle: (e) => { G.assignOpen = e.target.open; } },
     h('summary', {}, `학생별 행사 배정${assignedN ? ` (${assignedN}명 배정)` : ''}${absentN ? ` · 결석 ${absentN}명` : ''}`),
     h('div', { class: 'stack gap-1' },
-      h('p', { class: 'hint' }, '배정하지 않으면 고른 행사를 모두 씁니다. 결석한 날 행사는 배정과 상관없이 그 학생 글에서 뺍니다.'),
+      h('p', { class: 'hint' }, '배정하지 않으면 고른 행사를 모두 씁니다. 결석한 날 행사와 행사 목록에서 [결석]으로 체크한 행사는 배정과 상관없이 그 학생 글에서 뺍니다. 결석 기록은 저장해 두고 다음에도 씁니다.'),
       h('div', { class: 'row align-end' }, field('학생당 행사 수', kIn),
         h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'gp-ev-random', onclick: randomize }, icon('spark'), assignedN ? '다시 랜덤 배정' : '랜덤 배정'),
         assignedN ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: clearAll }, '배정 지우기') : null),

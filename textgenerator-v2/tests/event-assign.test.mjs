@@ -1,7 +1,7 @@
 // 행사 배정과 결석 날짜 (가짜 학생만 씀)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dateRange, parseAbsentDates, isBlocked, parseAbsentPaste, assignEvents, eventsForStudent, seededRandom } from '../js/core/assign.js';
+import { dateRange, parseAbsentDates, isBlocked, parseAbsentPaste, assignEvents, eventsForStudent, seededRandom, missedEvents, toggleEventAbsent } from '../js/core/assign.js';
 
 const EV = [
   { id: 'a', name: '입학식', date: '2026.03.03.' },
@@ -62,4 +62,27 @@ test('eventsForStudent: 배정이 없으면 고른 행사 모두, 어느 쪽이�
   assert.deepEqual(eventsForStudent(EV, undefined, r).map((e) => e.id), ['a', 'c', 'd', 'e']);
   assert.deepEqual(eventsForStudent(EV, ['b', 'd'], r).map((e) => e.id), ['d']);
   assert.deepEqual(eventsForStudent(EV, ['b', 'd'], []).map((e) => e.id), ['b', 'd']);
+});
+
+test('행사 목록에서 빠짐으로 체크한 행사는 그 학생 글과 배정에서 뺀다', () => {
+  const evs = [
+    { id: 'a', name: '체육대회', date: '2026.05.14.' },
+    { id: 'b', name: '진로의 날', date: '2026.06.03.' },
+    { id: 'c', name: '축제', date: '2026.10.20.' },
+  ];
+  let absent = toggleEventAbsent({}, 'b', '30501', true);
+  absent = toggleEventAbsent(absent, 'b', '30502', true);
+  absent = toggleEventAbsent(absent, 'c', '30501', true);
+  assert.deepEqual(absent, { b: ['30501', '30502'], c: ['30501'] });
+  assert.deepEqual([...missedEvents(absent, '30501')].sort(), ['b', 'c']);
+  assert.deepEqual([...missedEvents(absent, '30503')], []);
+  // 빼면 빈 행사는 지운다
+  assert.deepEqual(toggleEventAbsent(absent, 'c', '30501', false), { b: ['30501', '30502'] });
+  // 글에 쓸 행사
+  assert.deepEqual(eventsForStudent(evs, undefined, [], missedEvents(absent, '30501')).map((e) => e.id), ['a']);
+  assert.deepEqual(eventsForStudent(evs, ['a', 'b'], [], missedEvents(absent, '30502')).map((e) => e.id), ['a']);
+  // 배정: 빠진 행사는 받지 않는다
+  const out = assignEvents([{ id: 'r1', ranges: [], missed: missedEvents(absent, '30501') }, { id: 'r2', ranges: [] }], evs, 2, seededRandom(7));
+  assert.deepEqual(out.get('r1'), ['a']);
+  assert.equal(out.get('r2').length, 2);
 });
