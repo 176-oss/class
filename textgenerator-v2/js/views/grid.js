@@ -9,7 +9,7 @@ import { byteLength, byteLevel } from '../core/bytes.js';
 import { angleFor } from '../core/prompt.js';
 import { readRefFile, REF_ACCEPT, RefFileError } from '../ref-io.js';
 import { parseAbsentDates, parseAbsentPaste, assignEvents, eventsForStudent, isBlocked, missedEvents, toggleEventAbsent } from '../core/assign.js';
-import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
+import { generateDrafts, refineDraft, aiCheck, AiError } from '../core/gemini.js';
 import { diffWords } from '../core/ai-check.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
@@ -39,6 +39,10 @@ const G = {
   styleOn: true,
   mode: 'skip',
   generated: new Set(), // 이번에 패널에서 만든 기록 id
+  rewrite: new Set(), // 지금 글(최종본·초안)을 토대로 다시 쓴 기록 id. 붙이면 최종본을 바꾼다 (덮어씀)
+  prevDraft: new Map(), // 기록 id -> 다시 쓰기 전 초안 (되돌리기)
+  rwReq: '', // 다시 쓰기 요청
+  rwBusy: new Set(), // 한 명 다시 쓰는 중
   short: new Set(), // 메모가 부족해 못 만든 기록 id
   thin: new Set(), // 재료가 적어 짧게 쓴 기록 id (사실 확인 필요)
   job: null, // { batch, label, ids, kind }
@@ -825,7 +829,7 @@ function styleFor(rec) {
   if (!G.styleOn) return null;
   return pickExamples(store.getStyles(), rec.area, rec.subject);
 }
-function startJob({ ids, label, makeRecord, onText }) {
+function startJob({ ids, label, makeRecord, onText, rewrite = null }) {
   if (G.job) return;
   flushEdits();
   const roster = rosterAll();
@@ -842,6 +846,14 @@ function startJob({ ids, label, makeRecord, onText }) {
       if (!rec || rec.status === 'done') return 'skipped';
       const row = rows.find((r) => r.rec.id === rid);
       const st = store.getStudent(rec.studentId);
+      if (rewrite) {
+        // 지금 글을 토대로 다시 쓰기: 원칙은 초안과 같고 메모에 없는 사실은 더하지 않는다
+        const src = rewrite(rec, row);
+        if (!src?.text?.trim()) { G.short.add(rid); job.short += 1; return 'skipped'; }
+        const out = await refineDraft({ record: makeRecord(rec, row), text: src.text, request: src.request, studentName: st?.name || '', roster, settings, apiKey: store.getApiKey(), style: styleFor(rec), fake: ctx.isFakeAI() });
+        onText(rid, out.text.trim());
+        return undefined;
+      }
       const res = await generateDrafts({
         record: makeRecord(rec, row), studentName: st?.name || '', roster, settings, apiKey: store.getApiKey(), count: 1, fake: ctx.isFakeAI(), style: styleFor(rec),
       });
@@ -1004,7 +1016,8 @@ function renderPanel() {
       field('추가 요청 (선택)', h('textarea', { class: 'textarea', id: 'grid-request', rows: '2', value: G.request, placeholder: '예: 리더십을 특히 강조, 문장을 짧게', oninput: (e) => { G.request = e.target.value; } }), '강조점과 문장 모양에만 반영하고, 메모에 없는 사실은 더하지 않습니다.'),
       h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: G.withOwn, onchange: (e) => { G.withOwn = e.target.checked; renderPanel(); } }), '학생 메모도 함께 쓰기'),
       picked ? h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: G.styleOn, onchange: (e) => { G.styleOn = e.target.checked; renderPanel(); } }), `내 스타일 적용 (${picked.summary})`) : null),
-    ...methodSections(sel, generated, canMake));
+    ...methodSections(sel, generated, canMake),
+    rewriteSection(sel));
 }
 
 // 공통 특징을 쓰는 동안 [초안/후보 만들기] 버튼의 켜짐을 맞춘다 (패널을 다시 그리지 않는다)
@@ -1593,7 +1606,7 @@ function methodSections(sel, generated, canMake) {
       G.thin.size ? alertBox('warn', `재료가 적어 행사 참여와 특징만으로 짧게 쓴 학생: ${[...G.thin].map((id) => store.getStudent(store.state.records.get(id)?.studentId)?.name).filter(Boolean).join(', ')}. 사실과 맞는지 확인하고, 한 활동을 알면 메모에 한두 낱말 적어 다시 만들면 더 구체적으로 씁니다.`) : null),
     h('section', { class: 'stack', 'aria-labelledby': 'gp-4' },
       h('h3', { class: 'section-title', id: 'gp-4' }, `4 초안 수정 (${generated.length}명)`),
-      generated.length ? [h('p', { class: 'hint' }, '한 명씩 읽고 고친 뒤 [붙여넣기]를 누르면 마침표와 띄어쓰기를 정리해 그 학생 최종본 칸에 붙이고, 목록에서 빠집니다.'), ...generated.map(draftEditor)] : h('p', { class: 'hint' }, '초안을 만들면 여기에 학생 순서대로 나옵니다. 고쳐 쓴 글이 표에 붙습니다.')),
+      generated.length ? [h('p', { class: 'hint' }, '한 명씩 읽고 고친 뒤 [붙여넣기]를 누르면 마침표와 띄어쓰기를 정리해 그 학생 최종본 칸에 붙이고, 목록에서 빠집니다. 마음에 안 들면 [다시 쓰기]로 이 글을 토대로 다시 쓰게 할 수 있습니다.'), ...generated.map(draftEditor)] : h('p', { class: 'hint' }, '초안을 만들면 여기에 학생 순서대로 나옵니다. 고쳐 쓴 글이 표에 붙습니다.')),
     pasteSection(generated.length, pasteToTable, '남은 학생을 한꺼번에 표의 명렬 순서대로 각 학생의 최종본 칸에 넣습니다. 완료한 학생은 건드리지 않습니다.'),
   ];
 }
@@ -1727,8 +1740,21 @@ function draftEditor(r) {
     meta.classList.toggle('text-danger', chk.count > 0 || miss.length > 0);
   }
   setTimeout(() => { autosize(ta); paint(); }, 0);
+  const busy = G.rwBusy.has(id);
+  const reqIn = h('input', { class: 'input input-sm', type: 'text', id: `gp-rw-req-${id}`, 'aria-label': `${r.student.name} 다시 쓰기 요청`, placeholder: '요청 (예: 탐구 과정을 앞으로)', disabled: busy,
+    onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); rewriteOne(r, ta.value, reqIn.value); } } });
+  const redo = h('div', { class: 'stack gap-1 grid-rw-one' },
+    h('div', { class: 'row', role: 'group', 'aria-label': `${r.student.name} 다시 쓰기 빠른 요청` },
+      REWRITE_CHIPS.map(([t, req]) => h('button', { type: 'button', class: 'chip chip-sm', disabled: busy || !!G.job || noKey(), onclick: () => rewriteOne(r, ta.value, req) }, t))),
+    h('div', { class: 'row' }, reqIn,
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: `gp-rw-one-${id}`, disabled: busy || !!G.job || noKey(), onclick: () => rewriteOne(r, ta.value, reqIn.value) }, icon('spark'), busy ? '다시 쓰는 중' : '다시 쓰기'),
+      G.prevDraft.has(id) ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: busy, onclick: () => {
+        const prev = G.prevDraft.get(id);
+        G.prevDraft.set(id, ta.value);
+        queue(id, { draft: prev }); flushEdits(); renderPanel(); toast('이전 글로 되돌렸습니다. 다시 누르면 방금 글로 돌아갑니다.');
+      } }, '이전 글') : null));
   return h('div', { class: 'stack gap-1 grid-draft' },
-    h('div', { class: 'row-between' }, h('strong', {}, `${Number(String(r.student.studentId).slice(3))}번 ${r.student.name}`),
+    h('div', { class: 'row-between' }, h('span', {}, h('strong', {}, `${Number(String(r.student.studentId).slice(3))}번 ${r.student.name}`), G.rewrite.has(id) ? h('span', { class: 'small muted' }, ' · 지금 글로 다시 씀 (붙이면 최종본을 바꿈)') : null),
       h('button', {
         type: 'button', class: 'btn btn-secondary btn-sm', 'aria-label': `${r.student.name} 초안을 표에 붙여넣기`, disabled: !!G.job,
         // 한 명씩 확인하며 붙이기: 정리(마침표·띄어쓰기·맞춤법)한 뒤 이 학생 최종본 칸에만 붙이고 선택을 푼다
@@ -1739,7 +1765,84 @@ function draftEditor(r) {
           applyPaste([r], { [id]: text }, afterPaste);
         },
       }, icon('send'), '붙여넣기')),
-    ta, meta);
+    ta, meta, redo);
+}
+
+// ---------- 지금 글을 토대로 다시 쓰기 ----------
+const REWRITE_CHIPS = [
+  ['다르게', '같은 사실로 표현과 문장 짜임을 새로 바꿔 다시 씀'],
+  ['더 짧게', '더 짧게'],
+  ['더 자세히', '지금 글과 메모에 있는 사실 안에서 과정과 행동을 더 자세히'],
+  ['문장 나누기', '긴 문장을 나눠 읽기 쉽게'],
+  ['평가어 줄이기', '평가어와 꾸밈말을 줄이고 행동 중심으로'],
+];
+const REWRITE_DEFAULT = REWRITE_CHIPS[0][1];
+// 다시 쓸 글: 이번에 만든 초안이 있으면 그것, 아니면 최종본(없으면 초안)
+function rewriteSource(r) {
+  const l = liveRec(r.rec);
+  if (G.generated.has(r.rec.id) && String(l.draft || '').trim()) return { text: l.draft, fromFinal: G.rewrite.has(r.rec.id) };
+  if (String(l.final || '').trim()) return { text: l.final, fromFinal: true };
+  return { text: l.draft || '', fromFinal: false };
+}
+function rewriteRecord(rec, row) { return { ...rec, memo: memoFor(rec, row, G.common, G.withOwn) }; }
+function takeRewrite(rid, text, fromFinal) {
+  const cur = store.state.records.get(rid);
+  G.prevDraft.set(rid, (G.generated.has(rid) ? cur?.draft : '') || '');
+  store.updateRecord(rid, { draft: text });
+  G.generated.add(rid);
+  if (fromFinal) G.rewrite.add(rid);
+}
+// 한 명: 초안 칸의 지금 글을 토대로
+async function rewriteOne(r, text, request) {
+  const id = r.rec.id;
+  if (!String(text || '').trim()) { toast('다시 쓸 글이 없습니다'); return; }
+  if (G.rwBusy.has(id) || G.job) return;
+  queue(id, { draft: text }); flushEdits();
+  G.rwBusy.add(id); renderPanel();
+  announce(`${r.student.name} 글을 다시 쓰고 있습니다`);
+  try {
+    const rec = store.state.records.get(id) || r.rec;
+    const st = store.getStudent(rec.studentId);
+    const out = await refineDraft({ record: rewriteRecord(rec, r), text, request: String(request || '').trim() || REWRITE_DEFAULT, studentName: st?.name || '', roster: rosterAll(), settings: store.state.settings, apiKey: store.getApiKey(), style: styleFor(rec), fake: ctx.isFakeAI() });
+    G.prevDraft.set(id, text);
+    store.updateRecord(id, { draft: out.text.trim() });
+    toast(`${r.student.name} 글을 다시 썼습니다. [이전 글]로 되돌릴 수 있습니다.`);
+  } catch (e) {
+    if (!(e instanceof AiError)) console.warn('다시 쓰기 중 예상 못 한 오류:', e?.name || 'Error');
+    toast(e?.userMessage || '다시 쓰지 못했습니다. 잠시 뒤 다시 시도해 주세요.', { danger: true });
+  } finally {
+    G.rwBusy.delete(id);
+    if (G.panel) renderPanel();
+    document.getElementById(`gp-rw-one-${id}`)?.focus();
+  }
+}
+// 고른 학생 모두: 표의 지금 글(최종본)을 토대로 다시 쓴다. 결과는 초안 칸에 두고 확인한 뒤 붙인다
+function rewriteSelected() {
+  const sel = selectedRows().filter((r) => statusOf(r.rec) !== 'done' && rewriteSource(r).text.trim());
+  if (!sel.length) { toast('다시 쓸 글이 있는 학생이 없습니다'); return; }
+  const request = G.rwReq.trim() || REWRITE_DEFAULT;
+  const src = new Map(sel.map((r) => [r.rec.id, rewriteSource(r)]));
+  startJob({
+    ids: sel.map((r) => r.rec.id), label: '지금 글로 다시 쓰기',
+    makeRecord: (rec, row) => rewriteRecord(rec, row),
+    rewrite: (rec) => ({ text: src.get(rec.id)?.text || '', request }),
+    onText: (rid, text) => { takeRewrite(rid, text, !!src.get(rid)?.fromFinal); if (G.panel) renderPanel(); },
+  });
+}
+function rewriteSection(sel) {
+  const withText = sel.filter((r) => statusOf(r.rec) !== 'done' && rewriteSource(r).text.trim());
+  const reqIn = h('input', { class: 'input', type: 'text', id: 'gp-rw-req', value: G.rwReq, placeholder: `비우면: ${REWRITE_DEFAULT}`, oninput: (e) => { G.rwReq = e.target.value; } });
+  const shownHere = G.method === 'shared' ? sel.filter((r) => G.rewrite.has(r.rec.id) || (G.generated.has(r.rec.id) && G.prevDraft.has(r.rec.id))) : [];
+  return h('section', { class: 'stack', 'aria-labelledby': 'gp-rw' },
+    h('h3', { class: 'section-title', id: 'gp-rw' }, `지금 글로 다시 쓰기${withText.length ? ` (${withText.length}명)` : ''}`),
+    h('p', { class: 'hint' }, '이미 써 둔 최종본이 마음에 들지 않을 때, 그 글을 토대로 AI가 다시 씁니다. 글에 있는 사실과 메모만 쓰고 새 사실은 더하지 않으며, 행사 표기는 그대로 둡니다. 다시 쓴 글은 초안으로 나오고, 확인한 뒤 [붙여넣기]하면 최종본을 바꿉니다.'),
+    h('div', { class: 'row', role: 'group', 'aria-label': '다시 쓰기 빠른 요청' },
+      REWRITE_CHIPS.map(([t, req]) => chip(t, G.rwReq === req, (on) => { G.rwReq = on ? req : ''; renderPanel(); }))),
+    field('요청 (선택)', reqIn),
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn btn-secondary', id: 'gp-rw-run', disabled: !withText.length || !!G.job || noKey(), onclick: rewriteSelected }, icon('spark'), withText.length ? `${withText.length}명 지금 글로 다시 쓰기` : '다시 쓸 글이 있는 학생이 없음')),
+    shownHere.length ? [h('p', { class: 'hint' }, '다시 쓴 글: 한 명씩 고친 뒤 [붙여넣기]를 누르면 그 학생 최종본을 바꿉니다.'), ...shownHere.map(draftEditor),
+      h('button', { type: 'button', class: 'btn btn-primary', disabled: !!G.job, onclick: () => { flushEdits(); const drafts = {}; for (const r of shownHere) drafts[r.rec.id] = (store.state.records.get(r.rec.id) || r.rec).draft; applyPaste(shownHere, drafts, afterPaste); } }, icon('send'), `다시 쓴 글 ${shownHere.length}명 표에 붙여넣기`)] : null);
 }
 
 function makeSelected() {
@@ -1747,6 +1850,7 @@ function makeSelected() {
   if (!sel.length) { toast('고른 학생이 없습니다'); return; }
   const common = G.common; const withOwn = G.withOwn; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request; const refs = refsForPrompt();
   G.generated = new Set([...G.generated].filter((id) => !sel.some((r) => r.rec.id === id)));
+  for (const r of sel) G.rewrite.delete(r.rec.id);
   // 같은 재료를 받은 학생끼리 글이 겹치지 않게 고른 순서대로 관점을 돌려 준다 (강조점만, 사실은 그대로)
   const angleOf = new Map(sel.map((r, i) => [r.rec.id, angleFor(i)]));
   startJob({
@@ -1770,14 +1874,19 @@ function pasteToTable() {
 
 // 표에 붙인 학생은 선택에서 빼서 다음 학생을 고를 수 있게 한다 (모두 빠지면 패널이 닫힘)
 function afterPaste(patched) {
-  for (const id of patched) { G.selected.delete(id); G.generated.delete(id); G.assign.delete(id); }
+  for (const id of patched) { G.selected.delete(id); G.generated.delete(id); G.assign.delete(id); G.rewrite.delete(id); G.prevDraft.delete(id); }
   onSelection();
   if (patched.length) toast(`붙인 ${patched.length}명은 선택을 풀었습니다. 다음 학생을 고르세요.`);
 }
 
 /** 표의 명렬 순서대로 최종본 칸에 붙인다. after(붙은 기록 id 목록) 는 붙인 뒤 화면 정리용 */
 function applyPaste(sel, drafts, after) {
-  const plan = planPaste(sel.map((r) => { const l = store.state.records.get(r.rec.id) || r.rec; return { id: l.id, final: l.final, status: l.status }; }), drafts, { mode: G.mode });
+  // 지금 글로 다시 쓴 학생은 최종본을 바꾸고(덮어씀), 나머지는 고른 방식대로
+  const rowsOf = (list) => list.map((r) => { const l = store.state.records.get(r.rec.id) || r.rec; return { id: l.id, final: l.final, status: l.status }; });
+  const a = planPaste(rowsOf(sel.filter((r) => !G.rewrite.has(r.rec.id))), drafts, { mode: G.mode });
+  const b = planPaste(rowsOf(sel.filter((r) => G.rewrite.has(r.rec.id))), drafts, { mode: 'overwrite' });
+  const order = new Map(sel.map((r, i) => [r.rec.id, i]));
+  const plan = { patches: [...a.patches, ...b.patches].sort((x, y) => order.get(x.id) - order.get(y.id)), summary: Object.fromEntries(Object.keys(a.summary).map((k) => [k, a.summary[k] + b.summary[k]])) };
   if (!plan.patches.length) { toast(plan.summary.keptExisting ? '최종본이 이미 있어 붙이지 않았습니다. 위에서 이어쓰기나 덮어쓰기를 고르세요.' : '붙일 글이 없습니다'); return; }
   const before = new Map(plan.patches.map((p) => [p.id, (store.state.records.get(p.id) || {}).final || '']));
   for (const p of plan.patches) { store.updateRecord(p.id, { final: p.final }); refreshRow(p.id, { setText: true }); }
