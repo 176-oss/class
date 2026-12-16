@@ -76,6 +76,16 @@ export function findInputErrors(text) {
  * issues: [{ kind, message, fix? }] — kind: over | forbidden | neis | input | spell | similar | style
  * fixable: [정리]로 바로 고칠 수 있는 것이 있는지 (연속 공백, 이상한 문자, 맞춤법)
  */
+// 관찰자 시점이 아닌 끝맺음: 학생의 머릿속·마음을 단정하는 말 (문장이나 마디 끝에서만 찾는다)
+const INNER_RE = /(이해함|이해하게 됨|이해하였음|이해했음|알게 됨|알게 되었음|깨달음|깨닫게 됨|깨달았음|느낌|느끼게 됨|느꼈음|생각하게 됨|다짐함|다짐하게 됨|결심함|결심하게 됨)(?=\s*[.,]|\s*$)/g;
+/** 관찰자 시점이 아닌 표현 -> [{ kind: 'view', message, index, length }] */
+export function findInnerState(text) {
+  const src = String(text ?? '');
+  const out = [];
+  for (const m of src.matchAll(INNER_RE)) out.push({ kind: 'view', message: `관찰자 시점이 아닌 표현: '${m[1]}' (교사가 본 행동으로: 설명함, 적용함, 발표함 등)`, index: m.index, length: m[1].length });
+  return out;
+}
+
 export function checkCell(text, opts = {}) {
   const src = String(text ?? '');
   if (!src.trim()) return { empty: true, issues: [], count: 0, fixable: false, bytes: 0, level: 'ok', base: null };
@@ -87,6 +97,7 @@ export function checkCell(text, opts = {}) {
   const sp = findSpelling(src);
   for (const s of sp) issues.push({ ...s, fix: true });
   for (const e of findInputErrors(src)) issues.push(e);
+  for (const v of findInnerState(src)) issues.push(v);
   if (base.similar.length) {
     const top = Math.round(Math.max(...base.similar.map((s) => s.score)) * 100);
     issues.push({ kind: 'similar', message: `다른 학생 ${base.similar.length}명의 글과 비슷합니다 (최대 ${top}%)` });
