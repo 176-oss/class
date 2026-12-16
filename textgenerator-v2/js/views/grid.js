@@ -22,6 +22,7 @@ const G = {
   hidden: new Set(), // 숨긴 반 id
   onlySelected: false, // 체크한 학생만 보기 (반을 가리지 않고 체크한 학생을 모두 보여 준다)
   selected: new Set(), // 기록 id
+  listed: new Set(), // '체크한 학생만'에서 명단에 남길 학생 (기록 id). 학생 고르기 판에서 고르거나 표에서 체크하면 들어가고, 표에서 체크를 풀어도 남는다
   panel: false,
   common: '',
   evNotes: {}, // 행사 id -> 이 행사에서 한 활동 (고른 학생 공통). 적는 중인 글. 저장은 settings.eventNotes
@@ -141,7 +142,7 @@ function buildRows() {
     if (!G.onlySelected && G.hidden.has(cls.id)) continue;
     for (const student of store.studentsOf(cls)) {
       const rec = store.getRecord(student.studentId, G.area, G.area === 'subject' ? cls.subject : null);
-      if (G.onlySelected && !G.selected.has(rec.id)) continue;
+      if (G.onlySelected && !inList(rec.id)) continue;
       out.push({ cls, student, rec });
     }
   }
@@ -367,7 +368,7 @@ function rowEl(row) {
   const id = rec.id;
   const sel = h('input', {
     type: 'checkbox', checked: G.selected.has(id), 'aria-label': `${student.name} 고르기`,
-    onchange: (e) => { if (e.target.checked) G.selected.add(id); else G.selected.delete(id); onSelection(); },
+    onchange: (e) => { checkOn(id, e.target.checked); onSelection(); },
   });
   const ta = (key, label, rows_) => h('textarea', {
     class: 'textarea grid-ta', rows: String(rows_), value: rec[key] || '', 'aria-label': `${student.name} ${label}`,
@@ -493,7 +494,7 @@ function renderTable() {
   if (!rows.length) { clear(els.tableHost, emptyState('users', G.onlySelected ? '체크한 학생이 없습니다. "체크한 학생만"를 끄고 학생을 체크하세요.' : G.hidden.size ? '위에서 반을 체크하면 그 반의 명단이 나옵니다.' : '표시할 학생이 없습니다.', h('a', { class: 'btn btn-primary', href: '#roster' }, '명단으로 가기'))); return; }
   const selAll = h('input', {
     type: 'checkbox', id: 'grid-select-all', 'aria-label': '보이는 학생 모두 고르기',
-    onchange: (e) => { for (const r of rows) { if (e.target.checked) G.selected.add(r.rec.id); else G.selected.delete(r.rec.id); } syncChecks(); onSelection(); },
+    onchange: (e) => { for (const r of rows) checkOn(r.rec.id, e.target.checked); syncChecks(); onSelection(); },
   });
   els.selectAll = selAll;
   const body = [];
@@ -504,7 +505,7 @@ function renderTable() {
       const mine = rows.filter((r) => r.cls.id === row.cls.id);
       const gbox = h('input', {
         type: 'checkbox', 'aria-label': `${row.cls.name} 전체 고르기`, 'data-group': row.cls.id,
-        onchange: (e) => { for (const r of mine) { if (e.target.checked) G.selected.add(r.rec.id); else G.selected.delete(r.rec.id); } syncChecks(); onSelection(); },
+        onchange: (e) => { for (const r of mine) checkOn(r.rec.id, e.target.checked); syncChecks(); onSelection(); },
       });
       body.push(h('tr', { class: 'grid-group' },
         h('td', { class: 'col-check' }, h('label', { class: 'check-hit' }, gbox)),
@@ -566,8 +567,8 @@ function renderBoard() {
       const found = boardMatches();
       if (found.length !== 1) { announce(found.length ? `${found.length}명을 찾았습니다. 더 좁혀 주세요.` : '찾은 학생이 없습니다.'); return; }
       const { st, id } = found[0];
-      if (G.selected.has(id)) G.selected.delete(id); else G.selected.add(id);
-      announce(`${st.name} ${G.selected.has(id) ? '고름' : '풂'}`);
+      if (inList(id)) listOff(id); else listOn(id);
+      announce(`${st.name} ${inList(id) ? '고름' : '풂'}`);
       e.target.value = ''; G.boardQuery = '';
       onSelection(); renderBoardBody();
       document.getElementById('board-search')?.focus();
@@ -576,7 +577,7 @@ function renderBoard() {
   els.boardBody = h('div', { class: 'stack gap-2' });
   clear(els.board,
     h('div', { class: 'row-between' }, h('h2', { class: 'section-title' }, '학생 고르기'),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: clearSelection }, '선택 모두 해제')),
+      h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => clearSelection(true) }, '선택 모두 해제')),
     field('학생 찾기', search),
     h('p', { class: 'small muted', id: 'board-search-hint' }, '모든 반에서 찾습니다. 한 명만 찾으면 Enter로 바로 고르고, 여러 명은 띄어 써서 함께 찾습니다 (예: 가온 도윤). Esc로 지웁니다. 이름을 눌러 고르고 다시 누르면 풉니다. 밑줄이 있는 학생은 최종본이 이미 있습니다.'),
     els.boardBody);
@@ -591,9 +592,9 @@ function boardMatches() {
 }
 
 const boardChip = (cls, st, id, label) => h('button', {
-  type: 'button', class: 'chip board-chip', 'data-board-id': id, 'data-cls': cls.id, 'aria-pressed': String(G.selected.has(id)),
+  type: 'button', class: 'chip board-chip', 'data-board-id': id, 'data-cls': cls.id, 'aria-pressed': String(inList(id)),
   title: `${cls.name} ${st.studentId} ${st.name}`,
-  onclick: () => { if (G.selected.has(id)) G.selected.delete(id); else G.selected.add(id); onSelection(); },
+  onclick: () => { if (inList(id)) listOff(id); else listOn(id); onSelection(); },
 }, label);
 
 function renderBoardBody() {
@@ -605,8 +606,8 @@ function renderBoardBody() {
       ? h('section', { class: 'stack gap-1 board-class', 'aria-label': '찾은 학생' },
         h('div', { class: 'row' },
           h('strong', {}, `찾은 학생 ${found.length}명`),
-          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { found.forEach((m) => G.selected.add(m.id)); onSelection(); } }, '찾은 학생 모두 고르기'),
-          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { found.forEach((m) => G.selected.delete(m.id)); onSelection(); } }, '찾은 학생 풀기')),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { found.forEach((m) => listOn(m.id)); onSelection(); } }, '찾은 학생 모두 고르기'),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { found.forEach((m) => listOff(m.id)); onSelection(); } }, '찾은 학생 풀기')),
         h('div', { class: 'board-grid board-grid-wide', role: 'group', 'aria-label': '찾은 학생' },
           found.map(({ cls, st, id }) => boardChip(cls, st, id, `${cls.name} ${numOf(st)} ${st.name}`))))
       : h('p', { class: 'small muted', role: 'status' }, '찾은 학생이 없습니다.'));
@@ -620,8 +621,8 @@ function renderBoardBody() {
       h('div', { class: 'row' },
         h('strong', {}, `${cls.name}${cls.subject ? ` (${cls.subject})` : ''}`),
         h('span', { class: 'small muted num', 'data-board-count': cls.id }),
-        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => G.selected.add(m.id)); onSelection(); } }, '반 전체'),
-        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => G.selected.delete(m.id)); onSelection(); } }, '반 해제')),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => listOn(m.id)); onSelection(); } }, '반 전체'),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => { members.forEach((m) => listOff(m.id)); onSelection(); } }, '반 해제')),
       h('div', { class: 'board-grid', role: 'group', 'aria-label': `${cls.name} 학생` }, members.map(({ st, id }) => boardChip(cls, st, id, `${numOf(st)} ${st.name}`))));
   }) : h('p', { class: 'small muted' }, '위에서 반을 체크하면 그 반 학생이 여기 나옵니다. 반을 열지 않아도 이름으로 찾아 고를 수 있습니다.'));
   syncBoard();
@@ -631,16 +632,22 @@ function syncBoard() {
   if (!els.board || els.board.hidden) return;
   els.board.querySelectorAll('[data-board-id]').forEach((b) => {
     const id = b.dataset.boardId;
-    b.setAttribute('aria-pressed', String(G.selected.has(id)));
+    b.setAttribute('aria-pressed', String(inList(id)));
     const fin = (store.state.records.get(id)?.final || '').trim();
     b.classList.toggle('is-written', !!fin);
   });
   els.board.querySelectorAll('[data-board-count]').forEach((el) => {
     const chips = [...els.board.querySelectorAll(`[data-cls="${el.dataset.boardCount}"]`)];
-    el.textContent = `${chips.filter((b) => G.selected.has(b.dataset.boardId)).length}/${chips.length}명 선택`;
+    el.textContent = `${chips.filter((b) => inList(b.dataset.boardId)).length}/${chips.length}명 선택`;
   });
 }
 
+// 명단(학생 고르기 판)에 든 학생: 판에서 고르면 명단에 넣고 체크, 판에서 풀면 명단에서도 뺀다
+function inList(id) { return G.listed.has(id) || G.selected.has(id); }
+function listOn(id) { G.listed.add(id); G.selected.add(id); }
+function listOff(id) { G.listed.delete(id); G.selected.delete(id); }
+// 표의 체크: 체크하면 명단에도 넣고, 풀면 체크만 푼다 (명단에서 사라지지 않게)
+function checkOn(id, on) { if (on) listOn(id); else G.selected.delete(id); }
 function selectedRows() { return rows.filter((r) => G.selected.has(r.rec.id)); }
 
 // 학생을 고르면 초안 만들기 패널을 바로 열고, 모두 풀면 닫는다
@@ -648,7 +655,7 @@ function onSelection() {
   const n = selectedRows().length;
   const toggle = (n > 0) !== G.panel;
   if (toggle) G.panel = n > 0;
-  if (toggle) applyLayout(); else if (G.onlySelected) renderTable(); // 체크를 풀면 그 학생은 표에서 빠진다
+  if (toggle) applyLayout(); else if (G.onlySelected) renderTable(); // 판에서 풀면 그 학생은 표에서 빠진다 (표에서 체크를 풀면 남음)
   syncChecks();
   renderBar();
   if (G.panel) renderPanel();
@@ -733,13 +740,14 @@ function renderBar() {
       h('strong', {}, `${n}명 선택`),
       G.panel ? null : h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: openPanel }, '초안 만들기 패널 열기'),
       h('button', { type: 'button', class: 'btn btn-danger btn-sm', onclick: openClearDialog }, '작성 내용 지우기'),
-      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: clearSelection }, `선택 모두 해제 (${G.selected.size}명)`)) : null);
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => clearSelection() }, `선택 모두 해제 (${G.selected.size}명)`)) : null);
 }
-/** 고른 학생 모두 해제 (숨긴 반에서 고른 학생까지) */
-function clearSelection() {
-  const n = G.selected.size;
+/** 고른 학생 모두 해제 (숨긴 반에서 고른 학생까지). all: 학생 고르기 판에서 누르면 명단도 비운다 */
+function clearSelection(all = false) {
+  const n = all ? new Set([...G.selected, ...G.listed]).size : G.selected.size;
   if (!n) return;
   G.selected.clear();
+  if (all) G.listed.clear();
   onSelection();
   renderBoard();
   announce(`${n}명의 선택을 모두 풀었습니다`);
@@ -897,8 +905,8 @@ function groupBar() {
 }
 
 function selectGroup(c, g) {
-  G.selected.clear();
-  for (const sid of g.studentIds) G.selected.add(store.getRecord(sid, G.area, c.subject).id);
+  G.selected.clear(); G.listed.clear();
+  for (const sid of g.studentIds) listOn(store.getRecord(sid, G.area, c.subject).id);
   G.hidden.delete(c.id);
   G.panel = true;
   renderBar(); applyLayout(); renderPanel();
@@ -1826,7 +1834,7 @@ function renderAll() {
     h('div', { class: 'write-toolbar' },
       h('div', { class: 'tabs', role: 'tablist', 'aria-label': '영역' }, areas.map((a) => h('button', {
         type: 'button', class: 'tab', role: 'tab', 'aria-selected': a === G.area, tabindex: a === G.area ? '0' : '-1',
-        onclick: () => { flushEdits(); G.area = a; G.selected.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); renderAll(); },
+        onclick: () => { flushEdits(); G.area = a; G.selected.clear(); G.listed.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); renderAll(); },
       }, AREA_LABELS[a]))),
       h('button', { type: 'button', class: 'btn btn-secondary', onclick: sendToChecker }, icon('send'), '점검기로 보내기'),
       h('div', { class: 'field' }, h('span', { class: 'label', id: 'grid-class-label' }, G.area === 'subject' ? '명단을 불러올 반 (체크)' : '보이는 반'),
