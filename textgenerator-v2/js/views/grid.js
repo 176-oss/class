@@ -10,6 +10,7 @@ import { angleFor } from '../core/prompt.js';
 import { readRefFile, REF_ACCEPT, RefFileError } from '../ref-io.js';
 import { parseAbsentDates, parseAbsentPaste, assignEvents, eventsForStudent, isBlocked } from '../core/assign.js';
 import { generateDrafts, aiCheck, AiError } from '../core/gemini.js';
+import { diffWords } from '../core/ai-check.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
 import { writeBatch, groupsForCheck } from '../core/handoff.js';
@@ -44,7 +45,7 @@ const G = {
   stds: new Set(), // 이번 초안에 쓸 성취기준 (줄 전체 글자)
   evIds: new Set(), // 이번 초안에 쓸 행사 id (자율·진로)
   request: '', // 추가 요청 (강조점·문장 모양)
-  ai: new Map(), // AI 점검 결과: 기록 id -> { text, issues } (점검한 글과 지금 글이 같을 때만 보여 줌, 화면 메모리)
+  ai: new Map(), // AI 점검 결과: 기록 id -> { text, issues, applied } (글을 직접 고쳐도 남겨 둠, 화면 메모리)
   method: 'each', // each: 학생마다 만들기 | shared: 후보 몇 개를 만들어 학생에게 나눠 붙이기
   cands: [], // shared 방식의 후보 글 (최대 6개, 화면 메모리)
   assign: new Map(), // 기록 id -> 후보 번호
@@ -167,27 +168,56 @@ const issueItem = (level, message, tag, action) => h('li', { class: `is-${level}
 
 // ---------- AI 점검 (설정 aiCheck 로 켜고 끔) ----------
 const aiOn = () => !!store.state.settings?.aiCheck;
-/** AI 지적 결과. 점검한 뒤 글이 바뀌었으면 결과를 버린다. 없으면 null */
+/** AI 지적 결과. 글을 직접 고쳐도 지우지 않고, 지적마다 지금 글에 그 부분이 남았는지로 나눈다. 없으면 null */
 function aiResult(id, ref) {
   if (!aiOn()) return null;
   const got = G.ai.get(id);
   if (!got) return null;
-  if (got.text !== ref.final.value) { G.ai.delete(id); return null; }
-  return got;
+  const cur = ref.final.value;
+  const open = got.issues.filter((i) => !i.done && cur.includes(i.original));
+  return { ...got, open };
 }
-function aiItems(id, row, ref, locked, got) {
-  return got.issues.map((i) => issueItem('warn', i.message, 'AI', i.fix && !locked ? h('button', {
-    type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${row.student.name} AI 고침 적용: ${i.message}`,
-    onclick: () => {
-      const cur = ref.final.value;
-      if (cur.indexOf(i.original) < 0) return;
-      const next = cur.replace(i.original, i.fix);
-      ref.final.value = next; autosize(ref.final);
-      G.ai.set(id, { text: next, issues: got.issues.filter((x) => x !== i && next.includes(x.original)) });
-      queue(id, { final: next }); refreshRow(id);
-      announce('AI 고침을 적용했습니다');
-    },
-  }, '고침 적용') : null));
+// 바뀐 곳 표시: 지운 글은 줄을 긋고, 더한 글은 밑줄
+const diffEl = (from, to) => {
+  const parts = diffWords(from, to);
+  return h('span', { class: 'ai-diff' }, parts.map((d, k) => (d.t === 'same' ? d.s : [
+    h(d.t === 'del' ? 'del' : 'ins', { title: d.t === 'del' ? '지움' : '더함' }, d.s),
+    d.t === 'del' && parts[k + 1]?.t === 'ins' ? h('span', { class: 'ai-diff-arrow', 'aria-hidden': 'true' }, '→') : null,
+  ])));
+};
+function aiItems(id, row, ref, locked, view) {
+  const got = G.ai.get(id) || view; // 기록은 저장해 둔 결과에 남긴다 (view 는 화면용 사본)
+  const cur = ref.final.value;
+  const setText = (next, msg) => { ref.final.value = next; autosize(ref.final); queue(id, { final: next }); refreshRow(id); announce(msg); };
+  const items = got.issues.map((i) => {
+    const live = !i.done && cur.includes(i.original);
+    const head = i.type === 'spelling' ? `맞춤법${i.reason ? ` (${i.reason})` : ''}: ` : i.type === 'rewrite' ? '고친 문장 제안: ' : '';
+    const body = i.fix ? h('span', {}, head, diffEl(i.original, i.fix)) : i.message;
+    const note = i.done ? ' (적용함)' : live ? '' : ' (글을 고쳐 이 부분이 없음)';
+    return issueItem(live ? 'warn' : 'muted', h('span', {}, body, note ? h('span', { class: 'small muted' }, note) : null), 'AI', i.fix && live && !locked ? h('button', {
+      type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${row.student.name} AI 고침 적용: ${i.message}`,
+      onclick: () => {
+        const now = ref.final.value;
+        if (now.indexOf(i.original) < 0) return;
+        i.done = true;
+        got.applied = [...(got.applied || []), { from: i.original, to: i.fix }];
+        setText(now.replace(i.original, i.fix), 'AI 고침을 적용했습니다');
+      },
+    }, '고침 적용') : null);
+  });
+  // 고친 기록: 무엇을 무엇으로 바꿨는지 남기고, 고친 글이 그대로 있으면 되돌릴 수 있게
+  const log = (got.applied || []).map((a, k) => issueItem('muted', h('span', {}, '고친 곳: ', diffEl(a.from, a.to)), '기록',
+    !locked && cur.includes(a.to) ? h('button', {
+      type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${row.student.name} 고친 곳 되돌리기`,
+      onclick: () => {
+        const now = ref.final.value;
+        if (now.indexOf(a.to) < 0) return;
+        got.applied = got.applied.filter((_, x) => x !== k);
+        for (const i of got.issues) if (i.done && i.original === a.from && i.fix === a.to) i.done = false;
+        setText(now.replace(a.to, a.from), '고친 곳을 되돌렸습니다');
+      },
+    }, '되돌리기') : null));
+  return [...items, ...log];
 }
 
 function runAiCheck() {
@@ -206,8 +236,10 @@ function runAiCheck() {
       const text = rec?.final || '';
       if (!text.trim()) return 'skipped';
       const st = store.getStudent(rec.studentId);
-      const issues = await aiCheck({ record: rec, text, studentName: st?.name || '', roster, settings, apiKey: store.getApiKey(), fake: ctx.isFakeAI() });
-      G.ai.set(rid, { text, issues });
+      const row = rows.find((r) => r.rec.id === rid);
+      const eventLabels = EVENT_AREAS.includes(rec.area) ? eventsOf(row?.cls).map(eventLabel) : [];
+      const issues = await aiCheck({ record: rec, text, studentName: st?.name || '', roster, settings, apiKey: store.getApiKey(), fake: ctx.isFakeAI(), eventLabels });
+      G.ai.set(rid, { text, issues, applied: [] });
       refreshRow(rid);
     },
   });
@@ -271,7 +303,7 @@ function refreshRow(id, { setText = false } = {}) {
     clear(ref.issues,
       h('div', { class: 'row gap-1' },
         chk.count ? badge(`문제 ${chk.count}`, 'danger') : h('span', { class: 'small muted' }, '문제 없음'),
-        ai ? badge(ai.issues.length ? `AI ${ai.issues.length}` : 'AI 없음', ai.issues.length ? 'warn' : 'done') : null),
+        ai ? badge(ai.open.length ? `AI ${ai.open.length}` : (ai.issues.length ? 'AI 다 봄' : 'AI 없음'), ai.open.length ? 'warn' : 'done') : null),
       chk.fixable && !locked ? h('button', {
         type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${row.student.name} 글 정리하기`,
         onclick: () => {
