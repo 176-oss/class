@@ -219,9 +219,11 @@ a.sync-status-text { text-decoration: underline; }
 .grid-issue-line > li.muted::before { display: none; }
 .grid-issue-line > li.is-muted { color: var(--color-text-muted); }
 .grid-issue-line > li.is-muted::before { background: var(--color-border-strong); }
-.ai-diff del { color: var(--color-danger-text); text-decoration: line-through; background: var(--color-danger-soft, #fde8e8); border-radius: 2px; }
+.ai-diff del { color: var(--color-text-muted, #888); text-decoration: line-through; background: none; }
 .ai-diff-arrow { margin: 0 3px; color: var(--color-text-muted); }
-.ai-diff ins { color: var(--color-text); text-decoration: underline; text-decoration-thickness: 2px; background: var(--color-accent-soft); border-radius: 2px; }
+.ai-diff ins, mark.hl { color: #1a1a1a; text-decoration: none; background: linear-gradient(transparent 15%, #fff176 15%, #fff176 90%, transparent 90%); border-radius: 2px; padding: 0 1px; }
+.ai-marked { list-style: none; padding: var(--sp-1) var(--sp-2); border: var(--bw) dashed var(--color-border); border-radius: var(--r-md); }
+.ai-marked-text { margin: 2px 0 0; white-space: pre-wrap; line-height: 1.7; }
 .grid-issue-tag { flex: none; padding: 0 var(--sp-1); border: var(--bw) solid var(--color-border-strong); border-radius: var(--r-sm); font-size: var(--fs-xs); line-height: 1.5; color: var(--color-text-muted); }
 .grid-draft { padding: var(--sp-2); border: var(--bw) solid var(--color-divider); border-radius: var(--r-md); }
 .grid-draft-meta.text-danger { color: var(--color-danger); }
@@ -302,3 +304,12 @@ a.sync-status-text { text-decoration: underline; }
 .model-pick { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .model-pick .model-item { padding: var(--sp-1) var(--sp-2); border: var(--bw) solid var(--color-border); border-radius: var(--r-md); }
 .model-pick .model-item.is-on { background: var(--color-accent-soft); }
+
+/* 행사 목록: 행사마다 빠진 학생 체크 */
+.ev-abs-row > td { background: var(--color-surface-2, #f7f7f7); text-align: left; }
+.ev-abs-class { border: 0; margin: 0; padding: 0; }
+.ev-abs-class legend { font-weight: 600; padding: 0; margin-bottom: 2px; }
+.ev-abs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 2px var(--sp-2); }
+.ev-abs-chip { display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 0; }
+.ev-abs-chip.is-on { color: var(--color-danger-text, #b42318); font-weight: 600; }
+.ev-abs-has { color: var(--color-danger-text, #b42318); font-weight: 600; }
