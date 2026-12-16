@@ -321,7 +321,7 @@ export function buildRefinePrompt({ area, subject, text, request, memo, style = 
   lines.push(CURRENT_HEAD);
   lines.push(stripMemoMarks(text).split(REFINE_MARK).join('').split(CURRENT_HEAD).join(''));
   lines.push(`${REFINE_MARK} ${stripMemoMarks(request).replace(/\s+/g, ' ')}`);
-  lines.push('요청을 따르되 메모와 지금 글에 없는 사실을 더하지 않음.');
+  lines.push('요청을 따르되 메모와 지금 글에 없는 사실을 더하지 않음. 지금 글에 있는 행사 표기(행사 이름(날짜))는 한 글자도 바꾸거나 빼지 않음.');
   lines.push('[교사 메모]');
   lines.push(MEMO_OPEN);
   lines.push(stripMemoMarks(memo));

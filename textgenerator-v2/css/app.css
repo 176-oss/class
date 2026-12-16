@@ -313,3 +313,9 @@ a.sync-status-text { text-decoration: underline; }
 .ev-abs-chip { display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 0; }
 .ev-abs-chip.is-on { color: var(--color-danger-text, #b42318); font-weight: 600; }
 .ev-abs-has { color: var(--color-danger-text, #b42318); font-weight: 600; }
+
+/* 지금 글로 다시 쓰기 (학생별) */
+.grid-rw-one { padding-top: var(--sp-1); border-top: var(--bw) dashed var(--color-border); }
+.grid-rw-one .row { flex-wrap: wrap; gap: var(--sp-1); }
+.chip.chip-sm { min-height: 0; padding: 2px 8px; font-size: 0.85em; }
+.input.input-sm { flex: 1 1 10rem; min-width: 8rem; min-height: 0; padding-top: 4px; padding-bottom: 4px; }
