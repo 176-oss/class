@@ -23,7 +23,7 @@ const G = {
   selected: new Set(), // 기록 id
   panel: false,
   common: '',
-  evNotes: {}, // 행사 id -> 이 행사에서 한 활동 (고른 학생 공통)
+  evNotes: {}, // 행사 id -> 이 행사에서 한 활동 (고른 학생 공통). 적는 중인 글. 저장은 settings.eventNotes
   evQuery: '', // 패널 행사 찾기
   refs: {}, // 영역 -> 참고 파일 [{ id, name, text, cut }] (이 화면 메모리에만, 고른 학생 공통)
   refBusy: false,
@@ -86,9 +86,21 @@ const absentRanges = (studentId) => parseAbsentDates(G.absent.get(studentId) || 
 const pickedEventList = (row) => (EVENT_AREAS.includes(G.area)
   ? eventsForStudent(eventsOf(row?.cls).filter((e) => G.evIds.has(e.id)), G.evAssign.get(row?.rec?.id), absentRanges(row?.student?.studentId))
   : []);
-const pickedEvents = (row) => eventsForPrompt(pickedEventList(row), G.evNotes);
+// '이 행사에서 한 활동'은 행사마다 저장해 두고 다음에 그 행사를 고르면 다시 보여 준다 (settings.eventNotes, 행사 id -> 글)
+const savedNotes = () => store.state.settings?.eventNotes || {};
+const noteOf = (id) => (Object.prototype.hasOwnProperty.call(G.evNotes, id) ? G.evNotes[id] : savedNotes()[id]) || '';
+const allNotes = () => ({ ...savedNotes(), ...G.evNotes });
+let quietNotes = false; // 활동 저장으로 화면을 다시 그리지 않게
+const saveNotes = debounce(() => {
+  const next = { ...savedNotes() };
+  for (const [id, v] of Object.entries(G.evNotes)) { const t = String(v ?? '').trim(); if (t) next[id] = t; else delete next[id]; }
+  quietNotes = true;
+  store.updateSettings({ eventNotes: next });
+  quietNotes = false;
+}, 700);
+const pickedEvents = (row) => eventsForPrompt(pickedEventList(row), allNotes());
 // 고른 학생 모두에게 쓸 글감: 공통 특징 또는 체크한 행사에 적은 활동
-const hasEventNotes = () => EVENT_AREAS.includes(G.area) && [...G.evIds].some((id) => String(G.evNotes[id] ?? '').trim());
+const hasEventNotes = () => EVENT_AREAS.includes(G.area) && [...G.evIds].some((id) => String(noteOf(id)).trim());
 const refsOf = () => (G.refs[G.area] || []).filter((r) => r.text.trim());
 const refsForPrompt = () => refsOf().map((r) => ({ name: r.name, text: r.text }));
 const hasShared = () => !!(G.common.trim() || hasEventNotes() || refsOf().length);
@@ -1009,7 +1021,8 @@ function showEvents() {
         h('button', { type: 'button', class: 'icon-btn', 'data-ev-edit': e.id, title: '고치기', 'aria-label': `${eventLabel(e)} 고치기`, onclick: () => { editId = e.id; editError = ''; editDraft = null; renderList(); } }, icon('edit')),
         h('button', { type: 'button', class: 'icon-btn', title: '지우기', 'aria-label': `${eventLabel(e)} 지우기`, onclick: () => {
           const before = schoolEvents();
-          writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id);
+          writeSchoolEvents(before.filter((x) => x.id !== e.id)); G.evIds.delete(e.id); delete G.evNotes[e.id];
+          if (savedNotes()[e.id]) { const rest = { ...savedNotes() }; delete rest[e.id]; store.updateSettings({ eventNotes: rest }); }
           undo = { before, msg: `행사를 지웠습니다: ${eventLabel(e)}` };
           afterChange();
           document.getElementById('ev-search')?.focus();
@@ -1234,9 +1247,9 @@ function eventsBox(sel) {
       h('strong', { class: 'small' }, eventLabel(e)),
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: `gp-ev-out-${e.id}`, 'aria-label': `${eventLabel(e)} 빼기`, onclick: () => { pick(e.id, false); renderPanel(); document.getElementById('gp-ev-pick')?.querySelector('summary')?.focus(); } }, '빼기')),
     h('textarea', {
-      class: 'textarea grid-ev-note', id: `gp-ev-note-${e.id}`, rows: '2', value: G.evNotes[e.id] || '',
+      class: 'textarea grid-ev-note', id: `gp-ev-note-${e.id}`, rows: '2', value: noteOf(e.id),
       'aria-label': `${eventLabel(e)}에서 한 활동`, placeholder: `${e.name}에서 한 활동 (고른 학생 공통). 예: 반 계주 선수로 뛰고 응원을 이끎.`,
-      oninput: (ev) => { G.evNotes[e.id] = ev.target.value; updateMakeButtons(); },
+      oninput: (ev) => { G.evNotes[e.id] = ev.target.value; updateMakeButtons(); saveNotes(); },
     })))) : null;
   // 고르기: 접을 수 있는 짧은 목록 + 찾기 (긴 목록이 패널을 덮지 않게)
   const search = h('input', { class: 'input', type: 'search', id: 'gp-ev-search', placeholder: '행사 이름이나 날짜로 찾기', 'aria-label': '행사 찾기', value: G.evQuery || '' });
@@ -1745,6 +1758,7 @@ export const gridView = {
       return;
     }
     if (kind === 'classes' && quietClass) return;
+    if (kind === 'settings' && quietNotes) return;
     if (['classes', 'students', 'settings', 'all', 'styles'].includes(kind)) {
       if (typing() || edits.size) { staleAll = true; return; }
       pickDefaults(null); renderAll();
