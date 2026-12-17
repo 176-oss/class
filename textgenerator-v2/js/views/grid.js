@@ -1693,7 +1693,7 @@ function sharedSections(sel) {
       noKey() ? h('p', { class: 'hint' }, '설정에서 API 키를 넣으면 만들 수 있습니다. ', h('a', { href: '#settings' }, '설정으로 가기')) : null,
       !hasShared() && !G.traits.size ? h('p', { class: 'hint' }, '공통 특징이나 행사에서 한 활동을 적거나 드러낼 모습을 골라 주세요.') : null,
       h('div', { class: 'row' },
-        h('button', { type: 'button', class: 'btn btn-primary', 'data-make': 'shared', disabled: !canMake, onclick: makeShared }, icon('spark'), G.candBusy ? '만드는 중' : (G.cands.length ? `후보 ${remain}개 더 만들기` : `후보 ${target}개 만들기`)),
+        h('button', { type: 'button', class: 'btn btn-primary', 'data-make': 'shared', disabled: !canMake, onclick: () => makeShared() }, icon('spark'), G.candBusy ? '만드는 중' : (G.cands.length ? `후보 ${remain}개 더 만들기` : `후보 ${target}개 만들기`)),
         G.cands.length ? h('button', { type: 'button', class: 'btn btn-ghost', disabled: G.candBusy, onclick: () => { G.cands = []; G.assign = new Map(); renderPanel(); } }, '후보 모두 지우기') : null,
         ctx.isFakeAI() ? badge('가짜 AI', 'warn') : null),
       G.cands.length >= target ? h('p', { class: 'hint' }, `후보가 ${G.cands.length}개 있습니다.`) : null),
@@ -1745,19 +1745,21 @@ function candCard(i, sel) {
 }
 
 // 후보 만들기: (고른 학생 수 + 5)개를 3개씩 여러 번 불러 채운다. 멈추기·이어서 하기가 된다
-function makeShared() {
+// round: 모자란 만큼 다시 부른 횟수. AI가 부탁한 개수보다 적게 줄 때가 있어 목표 개수까지 채운다 (최대 3번 더)
+function makeShared(round = 0, perCall = 3) {
   const sel = selectedRows();
   if (!sel.length) { toast('표에서 학생을 먼저 고르세요'); return; }
   if (!hasShared() && !G.traits.size) { toast('공통 특징, 행사에서 한 활동, 참고 파일 가운데 하나를 넣거나 드러낼 모습을 골라 주세요'); return; }
   const need = candidateTarget(sel.length) - G.cands.length;
   if (need <= 0) { toast('후보가 이미 충분합니다'); return; }
   flushEdits();
+  const startCount = G.cands.length;
   const first = sel[0];
   const rec = store.state.records.get(first.rec.id) || first.rec;
   const settings = store.state.settings;
   const roster = rosterAll();
   const common = G.common; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request; const events = pickedEvents(first); const refs = refsForPrompt();
-  const calls = Math.ceil(need / 3);
+  const calls = Math.ceil(need / perCall); // 한 번에 실제로 받은 개수에 맞춰 부르는 횟수를 정한다
   const job = { label: '후보 만들기', total: calls, done: 0, failed: [], short: 0, stopReason: '', batch: null, summary: () => `후보 ${G.cands.length}개` };
   const target = candidateTarget(sel.length);
   job.batch = createBatch({
@@ -1771,7 +1773,8 @@ function makeShared() {
         record: { ...rec, memo: common, traits, targetBytes, achievement: stdText || first.cls.achievement || '', achievementReached: !!stdText, events, request, refs }, // 후보는 여러 학생이 같이 쓰니 학생별 성취기준은 넣지 않는다
         studentName: '', roster, settings, apiKey: store.getApiKey(), count: Math.min(3, left), fake: ctx.isFakeAI(), style: styleFor(rec),
       });
-      const drafts = (res?.drafts || []).filter((d) => d && d.trim()).map((d) => d.trim());
+      const have = new Set(G.cands.map((c) => c.trim()));
+      const drafts = (res?.drafts || []).filter((d) => d && d.trim()).map((d) => d.trim()).filter((d) => !have.has(d)); // 같은 글은 한 번만
       if (res?.insufficient || !drafts.length) { job.short += 1; return 'skipped'; }
       G.cands = [...G.cands, ...drafts].slice(0, target);
       if (G.panel) renderPanel();
@@ -1781,7 +1784,17 @@ function makeShared() {
   G.step = 3;
   renderBar(); renderJob(); renderPanel();
   Promise.resolve(job.batch.start()).catch((e) => { if (!(e instanceof AiError)) console.warn('후보 만들기 중 예상 못 한 오류:', e?.name || 'Error'); }).finally(() => {
-    if (G.job === job && !job.batch.state.running && job.batch.state.next >= job.total) finishJob(); else renderJob();
+    if (G.job === job && !job.batch.state.running && job.batch.state.next >= job.total) {
+      // 모자라면 이어서 채운다: 실패나 멈춤이 없고 이번에 하나라도 늘었을 때만 (재료가 부족해 계속 0개면 멈춤)
+      const gained = G.cands.length - startCount;
+      if (G.cands.length < target && round < 3 && !job.failed.length && !job.stopReason && gained > 0) {
+        G.job = null; G.candBusy = false;
+        makeShared(round + 1, Math.max(1, Math.min(3, gained / job.total)));
+        return;
+      }
+      finishJob();
+      if (G.cands.length < target) toast(`후보를 ${G.cands.length}개까지 만들었습니다 (목표 ${target}개). [후보 ${target - G.cands.length}개 더 만들기]로 더 만들 수 있습니다.`);
+    } else renderJob();
   });
 }
 
