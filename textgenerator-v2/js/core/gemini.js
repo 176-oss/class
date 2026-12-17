@@ -407,6 +407,8 @@ export async function generateDrafts({
     style: maskStyle(style, people),
     angle: record.angle || '',
     refs: (Array.isArray(record.refs) ? record.refs : []).map((r) => ({ name: scrubMemo(r?.name || '', people), text: scrubMemo(r?.text || '', people) })),
+    refOwn: scrubMemo(record.refOwn || '', people),
+    refOthers: scrubMemo(record.refOthers || '', people),
   });
 
   // 마지막 확인: 이 학생의 학번과 전체 이름이 요청에 없어야 함
