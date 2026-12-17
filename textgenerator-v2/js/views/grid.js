@@ -14,6 +14,7 @@ import { diffWords } from '../core/ai-check.js';
 import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
 import { writeBatch, groupsForCheck } from '../core/handoff.js';
+import { refsForStudent, studentsInRef } from '../core/ref-split.js';
 import { eventsForPrompt, checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList, parseEventSheet, pickEventSheet, matchStudent } from '../core/grid.js';
 import { readSheetBook } from '../xlsx-io.js';
 
@@ -129,6 +130,8 @@ const pickedEvents = (row) => eventsForPrompt(pickedEventList(row), allNotes());
 const hasEventNotes = () => EVENT_AREAS.includes(G.area) && [...G.evIds].some((id) => String(noteOf(id)).trim());
 const refsOf = () => (G.refs[G.area] || []).filter((r) => r.text.trim());
 const refsForPrompt = () => refsOf().map((r) => ({ name: r.name, text: r.text }));
+// 한 학생에게 보낼 참고 자료: 공통 글 + 파일에서 찾은 이 학생 글 (없으면 다른 학생 글 조금)
+const refsOfStudent = (studentId) => { const x = refsForStudent(refsForPrompt(), rosterAll(), studentId); return { refs: x.refs, refOwn: x.own, refOthers: x.others }; };
 const hasShared = () => !!(G.common.trim() || hasEventNotes() || refsOf().length);
 
 // ---------- 계산 ----------
@@ -1519,6 +1522,16 @@ function refsBox() {
     },
   });
   const total = list.reduce((n, r) => n + r.text.length, 0);
+  // 파일에서 글을 찾은 학생 (이름·학번이 나온 부분). 고른 학생 가운데 글이 있는 학생과 없는 학생
+  const roster = rosterAll();
+  const found = new Set(list.flatMap((r) => (r.text.trim() ? studentsInRef(r.text, roster) : [])));
+  const picked = selectedRows();
+  const withOwn = picked.filter((r) => found.has(String(r.rec.studentId)));
+  const without = picked.filter((r) => !found.has(String(r.rec.studentId)));
+  const names = (rows) => `${rows.slice(0, 5).map((r) => r.student.name).join(', ')}${rows.length > 5 ? ` 외 ${rows.length - 5}명` : ''}`;
+  const foundNote = list.length && found.size && picked.length ? h('div', { class: 'stack gap-1 small grid-ref-found', role: 'status' },
+    withOwn.length ? h('p', {}, h('strong', {}, `자기 글이 있는 학생 ${withOwn.length}명`), `: ${names(withOwn)}. 그 학생 글을 바탕으로 씁니다.`) : null,
+    without.length ? h('p', {}, h('strong', {}, `자기 글이 없는 학생 ${without.length}명`), `: ${names(without)}. 다른 학생 글을 조금만 참고해 짧게 씁니다.`) : null) : null;
   return h('div', { class: 'field', role: 'group', 'aria-labelledby': 'gp-ref-label' },
     h('div', { class: 'row-between' },
       h('span', { class: 'label', id: 'gp-ref-label' }, `참고 파일${list.length ? ` (${list.length}개)` : ' (선택)'}`),
@@ -1529,18 +1542,20 @@ function refsBox() {
         class: 'textarea grid-ref-text', rows: '6', value: r.text, 'aria-label': `${r.name}에서 꺼낸 글 (고칠 수 있음)`,
         oninput: (e) => { r.text = e.target.value; updateMakeButtons(); },
       });
+      const who = r.text.trim() ? studentsInRef(r.text, roster).length : 0;
       return h('li', { class: 'stack gap-1 grid-ref-item' },
         h('div', { class: 'row-between' },
-          h('span', { class: 'small' }, icon('file'), ' ', h('strong', {}, r.name), ` · ${r.text.length.toLocaleString()}자${r.cut ? ' (앞부분만)' : ''}`),
+          h('span', { class: 'small' }, icon('file'), ' ', h('strong', {}, r.name), ` · ${r.text.length.toLocaleString()}자${r.cut ? ' (앞부분만)' : ''}${who ? ` · 학생 글 ${who}명` : ''}`),
           h('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'aria-label': `${r.name} 빼기`, onclick: () => {
             G.refs[G.area] = list.filter((x) => x.id !== r.id);
             renderPanel(); document.getElementById('gp-ref-add')?.focus();
           } }, '빼기')),
         h('details', {}, h('summary', { class: 'small' }, 'AI에 보낼 글 보기·고치기'), ta));
     })) : null,
+    foundNote,
     status,
     h('p', { class: 'hint' }, list.length
-      ? `고른 학생 모두에게 같은 참고 자료로 씁니다 (모두 ${total.toLocaleString()}자, AI에는 1만 2천 자까지). 활동의 내용과 과정을 알려 주는 배경으로만 쓰고, 자료 속 개인 성과나 다른 학생 이야기는 쓰지 않습니다. 파일은 이 화면에만 두고 저장하지 않습니다.`
+      ? `모두 ${total.toLocaleString()}자 (AI에는 1만 2천 자까지). 파일에 학생 이름이나 학번이 나오는 부분은 그 학생의 글로 보고, 학생마다 자기 글만 보냅니다(이름과 학번은 가림). 자기 글이 없는 학생은 다른 학생 글을 조금만 참고해 참여한 사실 중심으로 짧게 쓰고, 다른 학생이 한 일을 그 학생 것으로 쓰지 않습니다. 이름이 없는 부분은 모두에게 같은 배경 자료로 씁니다. 파일은 이 화면에만 두고 저장하지 않습니다.`
       : '계획서, 결과 보고서, 활동 기록표 같은 파일을 올리면 글만 꺼내 참고 자료로 씁니다. 한글(hwp, hwpx), PDF, 엑셀(xlsx, xls, csv), 워드(docx), 텍스트. 이름과 학번은 가려서 보냅니다.'));
 }
 
@@ -1946,7 +1961,7 @@ function rewriteSection(sel) {
 function makeSelected() {
   const sel = selectedRows().filter((r) => statusOf(r.rec) !== 'done');
   if (!sel.length) { toast('고른 학생이 없습니다'); return; }
-  const common = G.common; const withOwn = G.withOwn; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request; const refs = refsForPrompt();
+  const common = G.common; const withOwn = G.withOwn; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request;
   G.generated = new Set([...G.generated].filter((id) => !sel.some((r) => r.rec.id === id)));
   for (const r of sel) G.rewrite.delete(r.rec.id);
   G.step = 3; // 만들어지는 대로 확인 단계에서 보여 준다
@@ -1954,7 +1969,7 @@ function makeSelected() {
   const angleOf = new Map(sel.map((r, i) => [r.rec.id, angleFor(i)]));
   startJob({
     ids: sel.map((r) => r.rec.id), label: '초안 만들기',
-    makeRecord: (rec, row) => ({ ...rec, memo: memoFor(rec, row, common, withOwn), traits, targetBytes, achievement: stdText || rec.achievement || row?.cls?.achievement || '', achievementReached: !!(stdText || rec.achievement), events: pickedEvents(row), request, angle: sel.length > 1 ? angleOf.get(rec.id) : '', refs }),
+    makeRecord: (rec, row) => ({ ...rec, memo: memoFor(rec, row, common, withOwn), traits, targetBytes, achievement: stdText || rec.achievement || row?.cls?.achievement || '', achievementReached: !!(stdText || rec.achievement), events: pickedEvents(row), request, angle: sel.length > 1 ? angleOf.get(rec.id) : '', ...refsOfStudent(rec.studentId) }),
     onText: (rid, text) => {
       store.updateRecord(rid, { draft: text, candidates: [newCandidate(text)] });
       G.generated.add(rid);
