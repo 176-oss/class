@@ -319,3 +319,16 @@ a.sync-status-text { text-decoration: underline; }
 .grid-rw-one .row { flex-wrap: wrap; gap: var(--sp-1); }
 .chip.chip-sm { min-height: 0; padding: 2px 8px; font-size: 0.85em; }
 .input.input-sm { flex: 1 1 10rem; min-width: 8rem; min-height: 0; padding-top: 4px; padding-bottom: 4px; }
+
+/* 일괄 작성 패널: 탭, 단계, 재료 요약, 접는 칸 */
+.gp-tabs { display: flex; border: var(--bw) solid var(--color-border); border-radius: var(--r-md); overflow: hidden; }
+.gp-tab { flex: 1; padding: 6px 0; border: 0; background: transparent; color: var(--color-text-muted); font: inherit; cursor: pointer; }
+.gp-tab[aria-selected="true"] { background: var(--color-primary, #6b4a1f); color: var(--color-on-primary, #fff); font-weight: 600; }
+.gp-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px; }
+.gp-steps li { flex: 1; }
+.gp-step { width: 100%; padding: 5px 2px; border: 0; border-radius: var(--r-md); background: var(--color-surface-2, #f3f1ee); color: var(--color-text-muted); font: inherit; font-size: 0.9em; cursor: pointer; }
+.gp-step[aria-current="step"] { background: var(--color-accent-soft); color: var(--color-text); font-weight: 600; outline: var(--bw) solid var(--color-accent, #b8860b); }
+.gp-summary { padding: 6px 10px; border-radius: var(--r-md); background: var(--color-surface-2, #f3f1ee); }
+.gp-details { border: var(--bw) solid var(--color-border); border-radius: var(--r-md); padding: 6px 10px; }
+.gp-details > summary { cursor: pointer; font-weight: 600; }
+.gp-details[open] > summary { margin-bottom: var(--sp-2); }
