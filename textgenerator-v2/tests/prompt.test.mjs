@@ -295,3 +295,17 @@ test('[정리] 단추(tidyText)도 빠진 마침표를 채움', async () => {
   assert.equal(tidyText('실험을 설계함\n결과를 발표함'), '실험을 설계함. 결과를 발표함.');
   assert.equal(tidyText('실험을 설계함. 결과를 발표함.'), '실험을 설계함. 결과를 발표함.');
 });
+
+test('buildPrompt: 도달한 성취기준이 있어도 메모가 없으면 드러낼 모습을 중심으로 쓰고 내용 부족으로 멈추지 않음', () => {
+  const p = buildPrompt({ area: 'subject', subject: '과학', achievement: '[9과05-01] 물체의 운동을 설명할 수 있다.', achievementReached: true, memo: '', traits: ['탐구력', '협업'], targetBytes: 900, limit: 1500, count: 1 });
+  assert.match(p.user, /드러낼 모습을 글의 중심으로/);
+  assert.match(p.user, /고른 모습마다/);
+  assert.ok(!p.user.includes('메모 속 사실로 뒷받침될 때 반영'));
+  assert.match(p.system, /드러낼 모습\]은 교사가 이 학생에게서 직접 본 모습/);
+  assert.ok(!p.system.includes(INSUFFICIENT_TEXT), '내용 부족으로 멈추지 않음');
+  assert.equal(p.thin, true, '사실 확인 표시');
+  // 메모가 충분하면 지금처럼 메모로 뒷받침될 때만
+  const rich = buildPrompt({ area: 'subject', subject: '과학', achievement: '[9과05-01] 물체의 운동을 설명할 수 있다.', achievementReached: true, memo: '수레 실험에서 빗면 기울기를 바꿔 속력 변화를 재고 그래프로 정리해 모둠에 설명함.', traits: ['탐구력'], targetBytes: 900, limit: 1500, count: 1 });
+  assert.match(rich.user, /메모 속 사실로 뒷받침될 때 반영/);
+  assert.ok(!rich.system.includes('직접 본 모습'));
+});
