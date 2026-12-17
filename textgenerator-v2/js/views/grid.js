@@ -39,6 +39,10 @@ const G = {
   styleOn: true,
   mode: 'skip',
   generated: new Set(), // 이번에 패널에서 만든 기록 id
+  tab: 'new', // 패널 탭: new(새로 쓰기) | redo(다시 쓰기)
+  step: null, // 새로 쓰기 단계 1~3 (null: 만든 글이 있으면 3, 없으면 1)
+  detailsOpen: false,
+  groupOpen: null,
   rewrite: new Set(), // 지금 글(최종본·초안)을 토대로 다시 쓴 기록 id. 붙이면 최종본을 바꾼다 (덮어씀)
   prevDraft: new Map(), // 기록 id -> 다시 쓰기 전 초안 (되돌리기)
   rwReq: '', // 다시 쓰기 요청
@@ -967,8 +971,8 @@ function groupSection(sel) {
     document.getElementById(`gp-group-memo-${g.id}`)?.focus();
   };
   const cards = [...byCls.values()].flatMap((c) => (c.groups || []).map((g) => groupCard(c, g, sel)));
-  return h('section', { class: 'stack', 'aria-labelledby': 'gp-group' },
-    h('h3', { class: 'section-title', id: 'gp-group' }, '모둠 메모'),
+  return h('details', { class: 'gp-details', id: 'gp-group', open: G.groupOpen ?? cards.length > 0, ontoggle: (e) => { G.groupOpen = e.target.open; } },
+    h('summary', {}, `모둠 메모${cards.length ? ` (${cards.length}개)` : ''}`),
     h('p', { class: 'hint' }, '같이 활동한 학생을 모둠으로 묶고 공통 메모를 적어 두면, 초안을 만들 때 그 모둠 학생에게 모둠 메모가 들어갑니다. 한 학생은 한 반에서 모둠 하나에만 들어갑니다.'),
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary', disabled: !sel.length, onclick: make }, icon('plus'), `고른 ${sel.length}명으로 새 모둠 만들기`)),
     cards.length ? cards : null);
@@ -1014,36 +1018,94 @@ function renderPanel() {
   const generated = sel.filter((r) => G.generated.has(r.rec.id));
   const groups = new Map();
   for (const r of sel) { if (!groups.has(r.cls.id)) groups.set(r.cls.id, { cls: r.cls, list: [] }); groups.get(r.cls.id).list.push(r); }
-  const common = h('textarea', {
-    class: 'textarea', id: 'grid-common', rows: '5', value: G.common,
-    placeholder: '선택한 학생 모두에게 쓸 특징을 적어 주세요. 예: 학급 회의에서 의견을 조율함. 체육대회 준비를 주도함.',
-    oninput: (e) => { G.common = e.target.value; updateMakeButtons(); },
-  });
   const picked = pickExamples(store.getStyles(), G.area, G.area === 'subject' ? (sel[0]?.cls.subject || null) : null);
   const canMake = !G.job && !noKey() && sel.length > 0 && (hasShared() || G.withOwn || G.traits.size > 0);
-  clear(els.panel,
-    h('div', { class: 'panel-head' },
-      h('h2', { class: 'card-title' }, '일괄 작성'),
-      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '패널 닫기', onclick: () => { G.panel = false; applyLayout(); } }, icon('close'))),
-    h('section', { class: 'stack', 'aria-labelledby': 'gp-1' },
-      h('h3', { class: 'section-title', id: 'gp-1' }, `1 대상 (${sel.length}명)`),
-      sel.length ? h('div', { class: 'stack gap-1' }, [...groups.values()].map((g) => h('p', { class: 'small' }, h('strong', {}, `${g.cls.name}${g.cls.subject ? ` (${g.cls.subject})` : ''}: `), g.list.map((r) => r.student.name).join(', '))))
-        : alertBox('info', '표에서 글을 쓸 학생을 체크하세요. 교과반이 여러 개면 반별 제목 줄의 체크로 반 전체를 고를 수 있습니다.')),
-    eventsBox(sel),
-    groupSection(sel),
-    h('section', { class: 'stack', 'aria-labelledby': 'gp-2' },
-      h('h3', { class: 'section-title', id: 'gp-2' }, '2 특징'),
-      field(EVENT_AREAS.includes(G.area) ? '공통 특징 (행사와 상관없는 것)' : '공통 특징', common, EVENT_AREAS.includes(G.area) ? '행사에서 한 활동은 위 행사 칸에 행사마다 적습니다. 이름과 학번은 AI로 보내지 않습니다.' : '이름과 학번은 AI로 보내지 않습니다. 학생마다 다른 글이 되도록 학생 메모를 함께 쓸 수 있습니다.'),
-      h('div', { class: 'field' }, h('span', { class: 'label', id: 'gp-traits' }, '드러낼 모습'),
-        h('div', { class: 'row chips', role: 'group', 'aria-labelledby': 'gp-traits' }, traits.map((t) => chip(t, G.traits.has(t), (on) => { if (on) G.traits.add(t); else G.traits.delete(t); updateMakeButtons(); })))),
-      refsBox(),
+  const madeAny = G.method === 'shared' ? G.cands.length > 0 : generated.length > 0;
+  const step = G.step || (madeAny ? 3 : 1);
+  const target = h('section', { class: 'stack gap-1', 'aria-labelledby': 'gp-1' },
+    h('h3', { class: 'section-title', id: 'gp-1' }, `대상 (${sel.length}명)`),
+    sel.length ? h('div', { class: 'stack gap-1' }, [...groups.values()].map((g) => h('p', { class: 'small' }, h('strong', {}, `${g.cls.name}${g.cls.subject ? ` (${g.cls.subject})` : ''}: `), g.list.map((r) => r.student.name).join(', '))))
+      : alertBox('info', '표에서 글을 쓸 학생을 체크하세요. 교과반이 여러 개면 반별 제목 줄의 체크로 반 전체를 고를 수 있습니다.'));
+  const head = h('div', { class: 'panel-head' },
+    h('h2', { class: 'card-title' }, `일괄 작성${sel.length ? ` · ${sel.length}명` : ''}`),
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': '패널 닫기', onclick: () => { G.panel = false; applyLayout(); } }, icon('close')));
+  const tabs = h('div', { class: 'gp-tabs', role: 'tablist', 'aria-label': '일괄 작성 방식' },
+    [['new', '새로 쓰기'], ['redo', '다시 쓰기']].map(([k, t]) => h('button', {
+      type: 'button', role: 'tab', class: 'gp-tab', id: `gp-tab-${k}`, 'aria-selected': String(G.tab === k),
+      onclick: () => { G.tab = k; renderPanel(); document.getElementById(`gp-tab-${k}`)?.focus(); },
+    }, t)));
+  if (G.tab === 'redo') {
+    clear(els.panel, head, tabs, target, rewriteSection(sel));
+    return;
+  }
+  const goStep = (n) => { G.step = n; renderPanel(); els.panel?.scrollTo?.({ top: 0 }); document.getElementById(`gp-step-${n}`)?.focus(); };
+  const stepper = h('ol', { class: 'gp-steps', 'aria-label': '단계' },
+    [[1, '재료'], [2, '만들기'], [3, '확인·붙이기']].map(([n, t]) => h('li', {},
+      h('button', { type: 'button', class: 'gp-step', id: `gp-step-${n}`, 'aria-current': step === n ? 'step' : null, onclick: () => goStep(n) }, `${'①②③'[n - 1]} ${t}${n === 3 && madeAny ? ` (${G.method === 'shared' ? G.cands.length : generated.length})` : ''}`))));
+  const summary = h('div', { class: 'gp-summary row-between' },
+    h('span', { class: 'small' }, materialsSummary(sel)),
+    h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => goStep(1) }, '고치기'));
+  const parts = methodSections(sel, generated, canMake);
+  let body;
+  if (step === 1) {
+    const common = h('textarea', {
+      class: 'textarea', id: 'grid-common', rows: '4', value: G.common,
+      placeholder: '선택한 학생 모두에게 쓸 특징을 적어 주세요. 예: 학급 회의에서 의견을 조율함. 체육대회 준비를 주도함.',
+      oninput: (e) => { G.common = e.target.value; updateMakeButtons(); },
+    });
+    body = [
+      target,
+      eventsBox(sel),
+      h('section', { class: 'stack', 'aria-labelledby': 'gp-2' },
+        h('h3', { class: 'section-title', id: 'gp-2' }, '특징'),
+        field(EVENT_AREAS.includes(G.area) ? '공통 특징 (행사와 상관없는 것)' : '공통 특징', common, EVENT_AREAS.includes(G.area) ? '행사에서 한 활동은 위 행사 칸에 행사마다 적습니다. 이름과 학번은 AI로 보내지 않습니다.' : '이름과 학번은 AI로 보내지 않습니다. 학생마다 다른 글이 되도록 학생 메모를 함께 쓸 수 있습니다.'),
+        h('div', { class: 'field' }, h('span', { class: 'label', id: 'gp-traits' }, '드러낼 모습'),
+          h('div', { class: 'row chips', role: 'group', 'aria-labelledby': 'gp-traits' }, traits.map((t) => chip(t, G.traits.has(t), (on) => { if (on) G.traits.add(t); else G.traits.delete(t); updateMakeButtons(); })))),
+        refsBox(),
+        standardsBox(sel)),
+      detailsBox(picked),
+      groupSection(sel),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', id: 'gp-next', onclick: () => goStep(2) }, '다음: 만들기 →')),
+    ];
+  } else if (step === 2) {
+    body = [target, summary, parts[0],
+      madeAny ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary', onclick: () => goStep(3) }, '만든 글 보기 →')) : null];
+  } else {
+    body = [summary, parts[1], parts[2]];
+  }
+  clear(els.panel, head, tabs, stepper, ...body);
+}
+
+// 재료 요약 한 줄 (2·3단계에서 접어 보여 줌)
+function materialsSummary(sel) {
+  const ev = EVENT_AREAS.includes(G.area) ? [...G.evIds].length : 0;
+  const refs = refsOf().length;
+  const out = [
+    ev && `행사 ${ev}개`,
+    G.common.trim() && '공통 특징',
+    G.traits.size && `드러낼 모습 ${G.traits.size}개`,
+    refs && `참고 파일 ${refs}개`,
+    G.stds.size && `성취기준 ${G.stds.size}개`,
+    G.withOwn && '학생 메모',
+  ].filter(Boolean);
+  return out.length ? `재료: ${out.join(' · ')}` : (sel.length ? '재료가 없습니다. [고치기]에서 넣어 주세요.' : '');
+}
+
+// 세부 설정: 자주 바꾸지 않는 것을 접어 둔다. 바꾼 값은 제목에 보여 준다
+function detailsBox(picked) {
+  const changed = [
+    G.targetBytes && `목표 ${targetBytesOf()}바이트`,
+    G.request.trim() && '추가 요청 있음',
+    !G.withOwn && '학생 메모 안 씀',
+    picked && !G.styleOn && '내 스타일 끔',
+  ].filter(Boolean);
+  return h('details', { class: 'gp-details', open: !!G.detailsOpen, ontoggle: (e) => { G.detailsOpen = e.target.open; } },
+    h('summary', {}, `세부 설정${changed.length ? ` (${changed.join(' · ')})` : ''}`),
+    h('div', { class: 'stack' },
       targetBytesField(),
-      standardsBox(sel),
       field('추가 요청 (선택)', h('textarea', { class: 'textarea', id: 'grid-request', rows: '2', value: G.request, placeholder: '예: 리더십을 특히 강조, 문장을 짧게', oninput: (e) => { G.request = e.target.value; } }), '강조점과 문장 모양에만 반영하고, 메모에 없는 사실은 더하지 않습니다.'),
       h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: G.withOwn, onchange: (e) => { G.withOwn = e.target.checked; renderPanel(); } }), '학생 메모도 함께 쓰기'),
-      picked ? h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: G.styleOn, onchange: (e) => { G.styleOn = e.target.checked; renderPanel(); } }), `내 스타일 적용 (${picked.summary})`) : null),
-    ...methodSections(sel, generated, canMake),
-    rewriteSection(sel));
+      picked ? h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: G.styleOn, onchange: (e) => { G.styleOn = e.target.checked; renderPanel(); } }), `내 스타일 적용 (${picked.summary})`) : null));
 }
 
 // 공통 특징을 쓰는 동안 [초안/후보 만들기] 버튼의 켜짐을 맞춘다 (패널을 다시 그리지 않는다)
@@ -1361,29 +1423,12 @@ function showEvents() {
   setTimeout(() => (schoolEvents().length ? search : ta).focus(), 0);
 }
 
-// 패널: 이번 초안에 쓸 행사 (자율·진로). 학교 행사 목록에서 체크하고, 없는 행사는 하나씩 더한다
+// 패널: 이번 초안에 쓸 행사 (자율·진로). 학교 행사 목록에서 체크한다 (새 행사는 [행사 목록] 창에서 더함)
 function eventsBox(sel) {
   if (!EVENT_AREAS.includes(G.area) || !sel.length) return null;
-  const year = store.state.settings?.schoolYear;
   const list = eventsOf(sel[0].cls);
   for (const id of [...G.evIds]) if (!list.some((e) => e.id === id)) G.evIds.delete(id);
-  const nameIn = h('input', { class: 'input', type: 'text', id: 'gp-ev-name', maxlength: '60', placeholder: '예: 학생자치회 임원 선거' });
-  const dateIn = h('input', { class: 'input', type: 'text', id: 'gp-ev-date', maxlength: '30', placeholder: '예: 2026.03.15.' });
-  const err = h('p', { class: 'hint form-error', role: 'alert' });
   const pick = (id, on) => { if (on) { G.evIds.add(id); if (G.mode === 'skip') G.mode = 'append'; } else G.evIds.delete(id); };
-  const add = () => {
-    err.textContent = '';
-    const name = nameIn.value.trim();
-    if (!name) { err.textContent = '행사 이름을 적어 주세요.'; nameIn.focus(); return; }
-    const d = formatEventDate(dateIn.value, year);
-    if (!d.ok) { err.textContent = d.error; dateIn.focus(); return; }
-    const ev = { id: newEventId(), name, date: d.value };
-    writeSchoolEvents(saveEvent(schoolEvents(), ev));
-    pick(ev.id, true);
-    toast(`행사를 더했습니다: ${eventLabel(ev)}`);
-    renderPanel(); renderBar();
-    document.getElementById('gp-ev-name')?.focus();
-  };
   const chosen = list.filter((e) => G.evIds.has(e.id));
   const rest = list.filter((e) => !G.evIds.has(e.id));
   const n = chosen.length;
@@ -1422,10 +1467,7 @@ function eventsBox(sel) {
     h('div', { class: 'row-between' }, h('h3', { class: 'section-title', id: 'gp-ev' }, n ? `행사 (${n}개 고름)` : '행사 (이번 글에 넣을 것을 고름)'),
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => showEvents() }, '행사 목록')),
     list.length ? [chosenBox, picker, n ? assignBox(sel, chosen) : null]
-      : h('p', { class: 'hint' }, '행사 목록이 없습니다. [행사 목록]에서 학교 행사를 한꺼번에 넣거나 아래에서 하나씩 더하세요.'),
-    h('details', {}, h('summary', {}, '행사 하나 더하기'),
-      h('div', { class: 'stack gap-1' }, h('div', { class: 'grid-2' }, field('행사 이름', nameIn), field('날짜 또는 기간', dateIn)), err,
-        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: add }, icon('plus'), '행사 더하기')))),
+      : h('p', { class: 'hint' }, '행사 목록이 없습니다. [행사 목록]에서 학교 행사를 한꺼번에 넣거나 하나씩 더하세요.'),
     h('p', { class: 'hint' }, n
       ? `체크한 행사 ${n}개를 '행사명(날짜)'로 시작해 쓰고, 행사 아래 적은 활동은 그 행사 문장에 넣습니다. 붙여넣기는 '뒤에 이어씀'이라 행사마다 만든 글이 최종본에 쌓입니다.`
       : '행사를 체크하면 글을 행사명(2026.05.14.) 형식으로 시작합니다.'));
@@ -1611,7 +1653,7 @@ function methodSeg() {
 
 function pasteSection(count, onPaste, hint) {
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-5' },
-    h('h3', { class: 'section-title', id: 'gp-5' }, '5 표에 붙여넣기'),
+    h('h3', { class: 'section-title', id: 'gp-5' }, '표에 붙여넣기'),
     h('div', { class: 'field' }, h('label', { class: 'label', for: 'gp-mode' }, '최종본 칸에 이미 글이 있을 때'),
       h('select', { class: 'select', id: 'gp-mode', value: G.mode, onchange: (e) => { G.mode = e.target.value; } },
         Object.entries(PASTE_MODES).map(([k, v]) => h('option', { value: k }, v)))),
@@ -1623,7 +1665,7 @@ function methodSections(sel, generated, canMake) {
   if (G.method === 'shared') return sharedSections(sel);
   return [
     h('section', { class: 'stack', 'aria-labelledby': 'gp-3' },
-      h('h3', { class: 'section-title', id: 'gp-3' }, '3 초안 만들기'),
+      h('h3', { class: 'section-title', id: 'gp-3' }, '초안 만들기'),
       methodSeg(),
       noKey() ? h('p', { class: 'hint' }, '설정에서 API 키를 넣으면 만들 수 있습니다. ', h('a', { href: '#settings' }, '설정으로 가기')) : null,
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-primary', 'data-make': 'each', disabled: !canMake, onclick: makeSelected }, icon('spark'), G.job ? '만드는 중' : `${sel.length}명 초안 만들기`),
@@ -1631,7 +1673,7 @@ function methodSections(sel, generated, canMake) {
       G.short.size ? alertBox('info', `메모와 특징이 부족해 초안을 만들지 않은 학생: ${[...G.short].map((id) => store.getStudent(store.state.records.get(id)?.studentId)?.name).filter(Boolean).join(', ')}`) : null,
       G.thin.size ? alertBox('warn', `재료가 적어 행사 참여와 특징만으로 짧게 쓴 학생: ${[...G.thin].map((id) => store.getStudent(store.state.records.get(id)?.studentId)?.name).filter(Boolean).join(', ')}. 사실과 맞는지 확인하고, 한 활동을 알면 메모에 한두 낱말 적어 다시 만들면 더 구체적으로 씁니다.`) : null),
     h('section', { class: 'stack', 'aria-labelledby': 'gp-4' },
-      h('h3', { class: 'section-title', id: 'gp-4' }, `4 초안 수정 (${generated.length}명)`),
+      h('h3', { class: 'section-title', id: 'gp-4' }, `초안 확인과 수정 (${generated.length}명)`),
       generated.length ? [h('p', { class: 'hint' }, '한 명씩 읽고 고친 뒤 [붙여넣기]를 누르면 마침표와 띄어쓰기를 정리해 그 학생 최종본 칸에 붙이고, 목록에서 빠집니다. 마음에 안 들면 [다시 쓰기]로 이 글을 토대로 다시 쓰게 할 수 있습니다.'), ...generated.map(draftEditor)] : h('p', { class: 'hint' }, '초안을 만들면 여기에 학생 순서대로 나옵니다. 고쳐 쓴 글이 표에 붙습니다.')),
     pasteSection(generated.length, pasteToTable, '남은 학생을 한꺼번에 표의 명렬 순서대로 각 학생의 최종본 칸에 넣습니다. 완료한 학생은 건드리지 않습니다.'),
   ];
@@ -1645,7 +1687,7 @@ function sharedSections(sel) {
   const canMake = !G.candBusy && !G.job && !noKey() && sel.length > 0 && (hasShared() || G.traits.size > 0) && remain > 0;
   return [
     h('section', { class: 'stack', 'aria-labelledby': 'gp-3' },
-      h('h3', { class: 'section-title', id: 'gp-3' }, '3 후보 만들기'),
+      h('h3', { class: 'section-title', id: 'gp-3' }, '후보 만들기'),
       methodSeg(),
       h('p', { class: 'hint' }, `위의 공통 특징과 행사별 활동만으로 후보를 만듭니다 (학생 메모와 모둠 메모는 쓰지 않음). 고른 학생 ${sel.length}명에 5개를 더해 ${target}개까지 만들고, 만든 뒤 후보마다 붙일 학생을 고르세요.`),
       noKey() ? h('p', { class: 'hint' }, '설정에서 API 키를 넣으면 만들 수 있습니다. ', h('a', { href: '#settings' }, '설정으로 가기')) : null,
@@ -1656,7 +1698,7 @@ function sharedSections(sel) {
         ctx.isFakeAI() ? badge('가짜 AI', 'warn') : null),
       G.cands.length >= target ? h('p', { class: 'hint' }, `후보가 ${G.cands.length}개 있습니다.`) : null),
     h('section', { class: 'stack', 'aria-labelledby': 'gp-4' },
-      h('h3', { class: 'section-title', id: 'gp-4' }, `4 후보 수정과 학생 배정 (후보 ${G.cands.length}개)`),
+      h('h3', { class: 'section-title', id: 'gp-4' }, `후보 수정과 학생 배정 (후보 ${G.cands.length}개)`),
       G.cands.length ? h('div', { class: 'row' },
         h('p', { class: 'small', role: 'status' }, `배정 ${assigned.length}명 · 미배정 ${sel.length - assigned.length}명`),
         h('button', { type: 'button', class: 'btn btn-secondary btn-sm', disabled: !sel.length, onclick: () => { G.assign = autoAssign(sel.map((r) => r.rec.id), G.assign, G.cands.length); renderPanel(); } }, '배정 안 된 학생에게 후보를 차례로 하나씩')) : null,
@@ -1736,6 +1778,7 @@ function makeShared() {
     },
   });
   G.job = job; G.candBusy = true;
+  G.step = 3;
   renderBar(); renderJob(); renderPanel();
   Promise.resolve(job.batch.start()).catch((e) => { if (!(e instanceof AiError)) console.warn('후보 만들기 중 예상 못 한 오류:', e?.name || 'Error'); }).finally(() => {
     if (G.job === job && !job.batch.state.running && job.batch.state.next >= job.total) finishJob(); else renderJob();
@@ -1858,7 +1901,7 @@ function rewriteSelected() {
 function rewriteSection(sel) {
   const withText = sel.filter((r) => statusOf(r.rec) !== 'done' && rewriteSource(r).text.trim());
   const reqIn = h('input', { class: 'input', type: 'text', id: 'gp-rw-req', value: G.rwReq, placeholder: `비우면: ${REWRITE_DEFAULT}`, oninput: (e) => { G.rwReq = e.target.value; } });
-  const shownHere = G.method === 'shared' ? sel.filter((r) => G.rewrite.has(r.rec.id) || (G.generated.has(r.rec.id) && G.prevDraft.has(r.rec.id))) : [];
+  const shownHere = sel.filter((r) => G.rewrite.has(r.rec.id));
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-rw' },
     h('h3', { class: 'section-title', id: 'gp-rw' }, `지금 글로 다시 쓰기${withText.length ? ` (${withText.length}명)` : ''}`),
     h('p', { class: 'hint' }, '이미 써 둔 최종본이 마음에 들지 않을 때, 그 글을 토대로 AI가 다시 씁니다. 글에 있는 사실과 메모만 쓰고 새 사실은 더하지 않으며, 행사 표기는 그대로 둡니다. 다시 쓴 글은 초안으로 나오고, 확인한 뒤 [붙여넣기]하면 최종본을 바꿉니다.'),
@@ -1877,6 +1920,7 @@ function makeSelected() {
   const common = G.common; const withOwn = G.withOwn; const traits = [...G.traits]; const targetBytes = targetBytesOf(); const stdText = G.stds.size ? standardsText(G.stds) : ''; const request = G.request; const refs = refsForPrompt();
   G.generated = new Set([...G.generated].filter((id) => !sel.some((r) => r.rec.id === id)));
   for (const r of sel) G.rewrite.delete(r.rec.id);
+  G.step = 3; // 만들어지는 대로 확인 단계에서 보여 준다
   // 같은 재료를 받은 학생끼리 글이 겹치지 않게 고른 순서대로 관점을 돌려 준다 (강조점만, 사실은 그대로)
   const angleOf = new Map(sel.map((r, i) => [r.rec.id, angleFor(i)]));
   startJob({
@@ -1901,6 +1945,7 @@ function pasteToTable() {
 // 표에 붙인 학생은 선택에서 빼서 다음 학생을 고를 수 있게 한다 (모두 빠지면 패널이 닫힘)
 function afterPaste(patched) {
   for (const id of patched) { G.selected.delete(id); G.generated.delete(id); G.assign.delete(id); G.rewrite.delete(id); G.prevDraft.delete(id); }
+  if (!G.generated.size) G.step = null; // 다 붙였으면 다음 무리는 재료부터
   onSelection();
   if (patched.length) toast(`붙인 ${patched.length}명은 선택을 풀었습니다. 다음 학생을 고르세요.`);
 }
@@ -1970,7 +2015,7 @@ function renderAll() {
     h('div', { class: 'write-toolbar' },
       h('div', { class: 'tabs', role: 'tablist', 'aria-label': '영역' }, areas.map((a) => h('button', {
         type: 'button', class: 'tab', role: 'tab', 'aria-selected': a === G.area, tabindex: a === G.area ? '0' : '-1',
-        onclick: () => { flushEdits(); G.area = a; G.seeded = null; G.selected.clear(); G.listed.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); seedWritten(); renderAll(); },
+        onclick: () => { flushEdits(); G.area = a; G.seeded = null; G.step = null; G.tab = 'new'; G.selected.clear(); G.listed.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); seedWritten(); renderAll(); },
       }, AREA_LABELS[a]))),
       h('button', { type: 'button', class: 'btn btn-secondary', onclick: sendToChecker }, icon('send'), '점검기로 보내기'),
       h('div', { class: 'field' }, h('span', { class: 'label', id: 'grid-class-label' }, G.area === 'subject' ? '명단을 불러올 반 (체크)' : '보이는 반'),
