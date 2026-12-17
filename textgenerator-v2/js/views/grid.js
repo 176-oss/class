@@ -552,6 +552,30 @@ function syncChecks() {
 
 // ---------- 칩 판: 반마다 번호·이름 칩을 한눈에 보고 눌러서 고른다 (교과·동아리 반) ----------
 const boardIds = (cls) => store.studentsOf(cls).map((st) => ({ st, id: recordKey(st.studentId, G.area, G.area === 'subject' ? cls.subject : null) }));
+// 이 영역에 써 둔 것(최종본, 초안, 메모)이 있는 학생의 기록 id
+function writtenIds() {
+  const out = [];
+  for (const cls of classesForArea()) for (const { id } of boardIds(cls)) {
+    const r = store.state.records.get(id);
+    if (r && [r.final, r.draft, r.memo].some((t) => String(t || '').trim())) out.push(id);
+  }
+  return out;
+}
+// 다시 들어왔을 때 '체크한 학생만' 표가 비지 않게, 써 둔 학생을 명단에 넣어 둔다 (체크는 하지 않음)
+function seedWritten() {
+  if (!G.onlySelected || G.seeded === G.area || G.listed.size || G.selected.size) return;
+  const ids = writtenIds();
+  if (!ids.length) return;
+  for (const id of ids) G.listed.add(id);
+  G.seeded = G.area;
+}
+function addWritten() {
+  const ids = writtenIds().filter((id) => !inList(id));
+  if (!ids.length) { toast('더 불러올 학생이 없습니다 (써 둔 학생은 이미 표에 있습니다)'); return; }
+  for (const id of ids) G.listed.add(id);
+  renderAll();
+  toast(`써 둔 학생 ${ids.length}명을 표에 불러왔습니다`);
+}
 
 function renderBoard() {
   if (!els.board) return;
@@ -581,9 +605,11 @@ function renderBoard() {
   els.boardBody = h('div', { class: 'stack gap-2' });
   clear(els.board,
     h('div', { class: 'row-between' }, h('h2', { class: 'section-title' }, '학생 고르기'),
-      h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => clearSelection(true) }, '선택 모두 해제')),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: 'board-written', onclick: addWritten }, `써 둔 학생 불러오기${writtenIds().length ? ` (${writtenIds().length}명)` : ''}`),
+        h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => clearSelection(true) }, '선택 모두 해제'))),
     field('학생 찾기', search),
-    h('p', { class: 'small muted', id: 'board-search-hint' }, '모든 반에서 찾습니다. 한 명만 찾으면 Enter로 바로 고르고, 여러 명은 띄어 써서 함께 찾습니다 (예: 가온 도윤). Esc로 지웁니다. 이름을 눌러 고르고 다시 누르면 풉니다. 밑줄이 있는 학생은 최종본이 이미 있습니다.'),
+    h('p', { class: 'small muted', id: 'board-search-hint' }, '최종본·초안·메모를 써 둔 학생은 들어올 때 표에 불러옵니다 (체크는 하지 않음). 모든 반에서 찾습니다. 한 명만 찾으면 Enter로 바로 고르고, 여러 명은 띄어 써서 함께 찾습니다 (예: 가온 도윤). Esc로 지웁니다. 이름을 눌러 고르고 다시 누르면 풉니다. 밑줄이 있는 학생은 최종본이 이미 있습니다.'),
     els.boardBody);
   renderBoardBody();
 }
@@ -1911,6 +1937,7 @@ function pickDefaults(params) {
     G.hidden = new Set(classesForArea().filter((c) => c.id !== pc).map((c) => c.id));
   }
   for (const id of [...G.hidden]) if (!store.getClass(id)) G.hidden.delete(id);
+  seedWritten();
 }
 
 function renderAll() {
@@ -1943,7 +1970,7 @@ function renderAll() {
     h('div', { class: 'write-toolbar' },
       h('div', { class: 'tabs', role: 'tablist', 'aria-label': '영역' }, areas.map((a) => h('button', {
         type: 'button', class: 'tab', role: 'tab', 'aria-selected': a === G.area, tabindex: a === G.area ? '0' : '-1',
-        onclick: () => { flushEdits(); G.area = a; G.selected.clear(); G.listed.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); renderAll(); },
+        onclick: () => { flushEdits(); G.area = a; G.seeded = null; G.selected.clear(); G.listed.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); seedWritten(); renderAll(); },
       }, AREA_LABELS[a]))),
       h('button', { type: 'button', class: 'btn btn-secondary', onclick: sendToChecker }, icon('send'), '점검기로 보내기'),
       h('div', { class: 'field' }, h('span', { class: 'label', id: 'grid-class-label' }, G.area === 'subject' ? '명단을 불러올 반 (체크)' : '보이는 반'),
