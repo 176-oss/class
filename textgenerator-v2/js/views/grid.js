@@ -37,7 +37,8 @@ const G = {
   targetBytes: null, // 목표 바이트 (null 이면 영역 한도의 70%)
   withOwn: true,
   styleOn: true,
-  mode: 'skip',
+  mode: 'overwrite', // 최종본이 이미 있을 때 붙이는 방식 (다시 만든 글은 보통 바꾸려는 것이라 덮어씀이 기본)
+  modeTouched: false, // 교사가 직접 고른 뒤에는 행사를 골라도 바꾸지 않는다
   generated: new Set(), // 이번에 패널에서 만든 기록 id
   tab: 'new', // 패널 탭: new(새로 쓰기) | redo(다시 쓰기)
   step: null, // 새로 쓰기 단계 1~3 (null: 만든 글이 있으면 3, 없으면 1)
@@ -1071,9 +1072,24 @@ function renderPanel() {
     body = [target, summary, parts[0],
       madeAny ? h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn btn-secondary', onclick: () => goStep(3) }, '만든 글 보기 →')) : null];
   } else {
-    body = [summary, parts[1], parts[2]];
+    body = [summary, existingNotice(sel, generated), parts[1], parts[2]];
   }
   clear(els.panel, head, tabs, stepper, ...body);
+}
+
+// 3단계: 최종본이 이미 있는 학생이 있으면 붙이는 방식을 맨 위에서 고르게 한다 (모르고 '건너뜀'이 되지 않게)
+const MODE_SHORT = { skip: '건너뜀 (그대로 둠)', append: '뒤에 이어씀', overwrite: '새 글로 바꿈' };
+function existingNotice(sel, generated) {
+  const shown = G.method === 'shared' ? sel.filter((r) => G.assign.has(r.rec.id)) : generated;
+  const have = shown.filter((r) => !G.rewrite.has(r.rec.id) && String(liveRec(r.rec).final || '').trim() && statusOf(r.rec) !== 'done');
+  if (!have.length) return null;
+  const sel_ = h('select', { class: 'select', id: 'gp-mode-top', 'aria-label': '최종본이 이미 있을 때 붙이는 방식', value: G.mode,
+    onchange: (e) => { G.mode = e.target.value; G.modeTouched = true; renderPanel(); document.getElementById('gp-mode-top')?.focus(); } },
+  Object.entries(MODE_SHORT).map(([k, v]) => h('option', { value: k }, v)));
+  return h('div', { class: 'stack gap-1 gp-existing', role: 'group', 'aria-label': '최종본이 이미 있는 학생' },
+    h('p', { class: 'small' }, h('strong', {}, `최종본이 이미 있는 학생 ${have.length}명`), `: ${have.slice(0, 6).map((r) => r.student.name).join(', ')}${have.length > 6 ? ` 외 ${have.length - 6}명` : ''}`),
+    h('div', { class: 'row align-center' }, h('span', { class: 'small' }, '붙이면'), sel_),
+    G.mode === 'skip' ? h('p', { class: 'hint form-error' }, "'건너뜀'이면 이 학생들은 붙여넣기를 눌러도 최종본이 바뀌지 않습니다.") : null);
 }
 
 // 재료 요약 한 줄 (2·3단계에서 접어 보여 줌)
@@ -1428,7 +1444,7 @@ function eventsBox(sel) {
   if (!EVENT_AREAS.includes(G.area) || !sel.length) return null;
   const list = eventsOf(sel[0].cls);
   for (const id of [...G.evIds]) if (!list.some((e) => e.id === id)) G.evIds.delete(id);
-  const pick = (id, on) => { if (on) { G.evIds.add(id); if (G.mode === 'skip') G.mode = 'append'; } else G.evIds.delete(id); };
+  const pick = (id, on) => { if (on) { G.evIds.add(id); if (!G.modeTouched) G.mode = 'append'; } else G.evIds.delete(id); };
   const chosen = list.filter((e) => G.evIds.has(e.id));
   const rest = list.filter((e) => !G.evIds.has(e.id));
   const n = chosen.length;
@@ -1655,7 +1671,7 @@ function pasteSection(count, onPaste, hint) {
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-5' },
     h('h3', { class: 'section-title', id: 'gp-5' }, '표에 붙여넣기'),
     h('div', { class: 'field' }, h('label', { class: 'label', for: 'gp-mode' }, '최종본 칸에 이미 글이 있을 때'),
-      h('select', { class: 'select', id: 'gp-mode', value: G.mode, onchange: (e) => { G.mode = e.target.value; } },
+      h('select', { class: 'select', id: 'gp-mode', value: G.mode, onchange: (e) => { G.mode = e.target.value; G.modeTouched = true; renderPanel(); document.getElementById('gp-mode')?.focus(); } },
         Object.entries(PASTE_MODES).map(([k, v]) => h('option', { value: k }, v)))),
     h('button', { type: 'button', class: 'btn btn-primary', disabled: !count || !!G.job || G.candBusy, onclick: onPaste }, icon('send'), `표에 순서대로 붙여넣기${count ? ` (${count}명)` : ''}`),
     h('p', { class: 'hint' }, hint));
@@ -1823,7 +1839,7 @@ function draftEditor(r) {
         queue(id, { draft: prev }); flushEdits(); renderPanel(); toast('이전 글로 되돌렸습니다. 다시 누르면 방금 글로 돌아갑니다.');
       } }, '이전 글') : null));
   return h('div', { class: 'stack gap-1 grid-draft' },
-    h('div', { class: 'row-between' }, h('span', {}, h('strong', {}, `${Number(String(r.student.studentId).slice(3))}번 ${r.student.name}`), G.rewrite.has(id) ? h('span', { class: 'small muted' }, ' · 지금 글로 다시 씀 (붙이면 최종본을 바꿈)') : null),
+    h('div', { class: 'row-between' }, h('span', {}, h('strong', {}, `${Number(String(r.student.studentId).slice(3))}번 ${r.student.name}`), G.rewrite.has(id) ? h('span', { class: 'small muted' }, ' · 지금 글로 다시 씀 (붙이면 최종본을 바꿈)') : String(liveRec(rec).final || '').trim() ? h('span', { class: 'small muted' }, ` · 최종본 있음: 붙이면 ${MODE_SHORT[G.mode]}`) : null),
       h('button', {
         type: 'button', class: 'btn btn-secondary btn-sm', 'aria-label': `${r.student.name} 초안을 표에 붙여넣기`, disabled: !!G.job,
         // 한 명씩 확인하며 붙이기: 정리(마침표·띄어쓰기·맞춤법)한 뒤 이 학생 최종본 칸에만 붙이고 선택을 푼다
@@ -2015,7 +2031,7 @@ function renderAll() {
     h('div', { class: 'write-toolbar' },
       h('div', { class: 'tabs', role: 'tablist', 'aria-label': '영역' }, areas.map((a) => h('button', {
         type: 'button', class: 'tab', role: 'tab', 'aria-selected': a === G.area, tabindex: a === G.area ? '0' : '-1',
-        onclick: () => { flushEdits(); G.area = a; G.seeded = null; G.step = null; G.tab = 'new'; G.selected.clear(); G.listed.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); seedWritten(); renderAll(); },
+        onclick: () => { flushEdits(); G.area = a; G.seeded = null; G.step = null; G.tab = 'new'; G.mode = 'overwrite'; G.modeTouched = false; G.selected.clear(); G.listed.clear(); G.generated.clear(); G.cands = []; G.assign = new Map(); G.hidden = defaultHidden(); G.method = a === 'subject' ? 'shared' : 'each'; G.stds.clear(); G.onlySelected = a === 'subject'; G.boardQuery = ''; ctx.setParams('write', { area: a }); seedWritten(); renderAll(); },
       }, AREA_LABELS[a]))),
       h('button', { type: 'button', class: 'btn btn-secondary', onclick: sendToChecker }, icon('send'), '점검기로 보내기'),
       h('div', { class: 'field' }, h('span', { class: 'label', id: 'grid-class-label' }, G.area === 'subject' ? '명단을 불러올 반 (체크)' : '보이는 반'),

@@ -332,3 +332,5 @@ a.sync-status-text { text-decoration: underline; }
 .gp-details { border: var(--bw) solid var(--color-border); border-radius: var(--r-md); padding: 6px 10px; }
 .gp-details > summary { cursor: pointer; font-weight: 600; }
 .gp-details[open] > summary { margin-bottom: var(--sp-2); }
+.gp-existing { padding: 8px 10px; border-radius: var(--r-md); border: var(--bw) solid var(--color-warn-border, #e6c36a); background: var(--color-warn-soft, #fff8e1); }
+.gp-existing .select { width: auto; }
