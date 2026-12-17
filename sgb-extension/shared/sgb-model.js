@@ -136,6 +136,27 @@ export function itemsFor(items, cond) {
   return list.map((it) => ({ ...it, dup: count.get(idOf(it)) > 1 })).sort((a, b) => a.grade - b.grade || a.classNo - b.classNo || a.no - b.no);
 }
 
+// 지금 나이스 표에 있는 학생만 (교과세특 강의실·동아리처럼 표에 학년·반 열이 있는 화면).
+// rowKeys: '학년|반|번호' 목록 (detect 결과). 없으면 거르지 않는다. 반환 { list, hidden: 표에 없어 뺀 글 수 }
+export const itemKey = (it) => `${Number(it.grade) || 0}|${Number(it.classNo) || 0}|${Number(it.no) || 0}`;
+export function onScreen(list, rowKeys) {
+  if (!Array.isArray(rowKeys)) return { list, hidden: 0 };
+  const keys = new Set(rowKeys);
+  const kept = list.filter((it) => keys.has(itemKey(it)));
+  return { list: kept, hidden: list.length - kept.length };
+}
+// 표에 있는 반 ('3학년 5반, 3학년 6반'). rowKeys 가 없으면 ''
+export function classesOf(rowKeys) {
+  if (!Array.isArray(rowKeys)) return '';
+  const set = new Map();
+  for (const k of rowKeys) {
+    const [g, c] = String(k).split('|').map(Number);
+    if (g || c) set.set(`${g}|${c}`, [g, c]);
+  }
+  return Array.from(set.values()).sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    .map(([g, c]) => `${g ? `${g}학년 ` : ''}${c}반`).join(', ');
+}
+
 export const limitFor = (data, area) => Number((data && data.limits && data.limits[area]) || DEFAULT_LIMITS[area]);
 
 export const condLabel = (c) => (c ? `${c.grade ? `${c.grade}학년 ` : ''}${c.classNo ? `${c.classNo}반 ` : ''}${AREAS[c.area] || c.area}${c.area === 'subject' && c.subject ? ` (${c.subject})` : ''}` : '');
