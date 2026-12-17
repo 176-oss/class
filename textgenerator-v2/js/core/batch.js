@@ -173,6 +173,6 @@ export function pickBatchTargets(records, { mode = 'unwritten', selectedIds = []
     return notDone.filter((r) => set.has(r.id)).map((r) => r.id);
   }
   return notDone
-    .filter((r) => !filled(r.draft) && !filled(r.final) && filled(r.memo))
+    .filter((r) => !filled(r.draft) && !filled(r.final) && (filled(r.memo) || (Array.isArray(r.traits) && r.traits.some(filled)))) // 메모가 없어도 드러낼 모습을 골랐으면 대상
     .map((r) => r.id);
 }

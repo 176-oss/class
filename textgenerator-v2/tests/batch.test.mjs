@@ -202,3 +202,12 @@ test('batch: 동시 실행 중 quota-day 면 멈추고, 이어서 하면 못 한
   assert.ok(before < 5);
   assert.equal(seen.filter((x) => x === 'b').length, 2);
 });
+
+test('pickBatchTargets: 메모가 없어도 드러낼 모습을 고른 학생은 안 쓴 학생에 들어감', () => {
+  const records = [
+    { id: 'a', status: 'empty', memo: '', traits: ['성실함'] },
+    { id: 'b', status: 'empty', memo: '', traits: [] },
+    { id: 'c', status: 'empty', memo: '', traits: ['배려심'], draft: '이미 있음.' },
+  ];
+  assert.deepEqual(pickBatchTargets(records, { mode: 'unwritten' }), ['a']);
+});
