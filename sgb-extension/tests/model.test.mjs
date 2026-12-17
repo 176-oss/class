@@ -1,6 +1,6 @@
 // node tests/model.test.mjs
 import assert from 'node:assert/strict';
-import { addSource, activeItems, ensureSources, condLabel, normText, neisBytes, textHash, splitStudentId, parseBatch, fromDriveData, applyNeisDone, itemsFor, limitFor, groupSummary } from '../shared/sgb-model.js';
+import { addSource, activeItems, ensureSources, condLabel, normText, neisBytes, textHash, splitStudentId, parseBatch, fromDriveData, applyNeisDone, itemsFor, limitFor, groupSummary, onScreen, classesOf } from '../shared/sgb-model.js';
 import { textHash as webHash, buildNeisBatch } from '../../textgenerator-v2/js/core/neis-export.js';
 import { byteLength as webBytes } from '../../textgenerator-v2/js/core/bytes.js';
 
@@ -131,4 +131,16 @@ await assert.rejects(applyNeisDone({ ...file, schemaVersion: 3 }, []), /더 새 
   assert.equal(old.sources[0].name, 'sgb-data.json'); assert.equal(old.items[0].src, 'drive');
 }
 
+
+// 교과세특 강의실: 지금 나이스 표에 있는 학생만
+{
+  const items = [{ id: 'a', grade: 3, classNo: 5, no: 1 }, { id: 'b', grade: 3, classNo: 6, no: 1 }, { id: 'c', grade: 3, classNo: 5, no: 2 }];
+  assert.deepEqual(onScreen(items, null), { list: items, hidden: 0 });
+  const r = onScreen(items, ['3|5|1', '3|5|2', '3|5|3']);
+  assert.deepEqual(r.list.map((x) => x.id), ['a', 'c']);
+  assert.equal(r.hidden, 1);
+  assert.equal(onScreen(items, []).hidden, 3);
+  assert.equal(classesOf(['3|6|1', '3|5|2', '3|5|1']), '3학년 5반, 3학년 6반');
+  assert.equal(classesOf(null), '');
+}
 console.log('model tests ok');

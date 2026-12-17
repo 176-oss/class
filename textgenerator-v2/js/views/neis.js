@@ -7,6 +7,7 @@ import { byteLength, byteLevel } from '../core/bytes.js';
 import { buildNeisBatch, textHash } from '../core/neis-export.js';
 import { sendBatch, requestDone } from '../ext-bridge.js';
 import { copyText } from './write.js';
+import { detectInstalled, compareVersions } from '../ext-version.js';
 
 let root = null;
 let classId = null;
@@ -163,9 +164,18 @@ function listTable(items, pos) {
 // 학교 PC 확장프로그램 받기와 설치 안내. zip 은 sgb-extension/tools/make-zip.mjs 로 만든다
 function extDownload() {
   const ver = h('span', { class: 'small muted' });
-  fetch('sgb-extension-version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => {
-    if (j && typeof j.version === 'string') ver.textContent = `최신 ${j.version}${j.date ? ` (${j.date})` : ''}`;
-  }).catch(() => {});
+  // 이 PC 확장 버전과 최신 버전. 0.4.8부터 확장이 버전을 알려 주므로, 알 수 없으면 옛 버전이거나 설치 안 됨
+  const mine = h('p', { class: 'small', id: 'ext-installed' });
+  Promise.all([
+    fetch('sgb-extension-version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    detectInstalled(),
+  ]).then(([j, installed]) => {
+    const latest = j && typeof j.version === 'string' ? j.version : null;
+    if (latest) ver.textContent = `최신 ${latest}${j.date ? ` (${j.date})` : ''}`;
+    if (!installed) mine.textContent = '이 PC 확장 버전을 확인하지 못했습니다. 설치하지 않았거나 0.4.7 이하라 새 버전 알림이 오지 않는 버전입니다. 위 단추로 받아 한 번 덮어써 주세요. 그 뒤로는 새 버전이 나오면 이 사이트와 확장 사이드 패널에 알림이 뜹니다.';
+    else if (latest && compareVersions(installed, latest) < 0) mine.textContent = `이 PC 확장: ${installed} (새 버전 ${latest}이 있습니다. 위 단추로 받아 덮어쓰세요.)`;
+    else mine.textContent = `이 PC 확장: ${installed} (최신)`;
+  });
   return h('details', { class: 'key-guide' },
     h('summary', {}, '학교 PC 확장프로그램 받기와 설치'),
     h('div', { class: 'stack' },
@@ -173,6 +183,7 @@ function extDownload() {
         h('a', { class: 'btn btn-secondary', href: 'sgb-extension.zip', download: 'sgb-extension.zip' }, icon('download'), '확장프로그램 내려받기 (sgb-extension.zip)'),
         ver,
         h('a', { href: 'guide.html#ext', target: '_blank', rel: 'noopener' }, '그림으로 보는 설치 안내')),
+      mine,
       h('ol', { class: 'small' },
         h('li', {}, '내려받은 zip 파일에서 마우스 오른쪽 버튼 > [모두 압축 풀기]를 누릅니다. sgb-extension 폴더가 생깁니다 (이 폴더를 지우면 확장도 사라지니 문서 폴더 등에 둡니다).'),
         h('li', {}, '크롬 주소창에 chrome://extensions 를 입력하고, 오른쪽 위 [개발자 모드]를 켭니다.'),

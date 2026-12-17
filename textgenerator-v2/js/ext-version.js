@@ -25,7 +25,8 @@ function readDataset() {
   return v && VER.test(v) ? v : null;
 }
 
-function detectInstalled(timeout = 1500) {
+/** 이 PC에 설치된 확장 버전 (0.4.7 이하이거나 없으면 null) */
+export function detectInstalled(timeout = 1500) {
   const now = readDataset();
   if (now) return Promise.resolve(now);
   return new Promise((resolve) => {

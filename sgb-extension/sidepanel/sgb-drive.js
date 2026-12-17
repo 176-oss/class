@@ -79,6 +79,12 @@ async function findFile(token) {
   return files[0] || null;
 }
 
+// 파일 id와 바뀜 표시만 (본문은 받지 않음). 자동 확인에서 바뀌었는지 볼 때
+export async function fileStamp(token) {
+  const f = await findFile(token);
+  return f ? { fileId: f.id, stamp: metaStamp(f), modifiedTime: f.modifiedTime || null } : null;
+}
+
 export async function download(token) {
   const f = await findFile(token);
   if (!f) return { fileId: null, data: null, stamp: null };

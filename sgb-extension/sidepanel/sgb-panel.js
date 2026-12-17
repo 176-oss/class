@@ -1,8 +1,8 @@
 // 생기부 탭: 데이터 받기 -> 나이스 화면 감지 -> 입력 -> 선생님 확인 -> 저장
 // 나중에 출결 확장에 합칠 때는 mount(root) 를 출결 사이드 패널의 '생기부' 탭에서 부른다.
 import { parseExcelSheets, MAX_ROWS } from '../shared/sgb-excel.js';
-import { neisBytes, parseBatch, fromDriveData, applyNeisDone, itemsFor, ensureSources, activeItems, addSource, limitFor, condLabel, groupSummary } from '../shared/sgb-model.js';
-import { hasClientId, redirectUrl, getToken, forgetToken, download, upload, getMeta, metaStamp } from './sgb-drive.js';
+import { neisBytes, parseBatch, fromDriveData, applyNeisDone, itemsFor, ensureSources, activeItems, addSource, limitFor, condLabel, groupSummary, onScreen, classesOf } from '../shared/sgb-model.js';
+import { hasClientId, redirectUrl, getToken, peekToken, forgetToken, download, downloadById, fileStamp, upload, getMeta, metaStamp } from './sgb-drive.js';
 
 // shortcut: localhost 주소는 가상 나이스 시험용. 학교 배포 전 manifest 와 여기서 뺀다.
 const EXT_VER = (() => { try { return chrome.runtime.getManifest().version; } catch (e) { return ''; } })();
@@ -15,11 +15,12 @@ const K = { data: 'sgb.data', done: 'sgb.done', drive: 'sgb.drive' };
 const S = {
   data: null,        // { schoolYear, semester, source, receivedAt, items }
   done: {},          // { [id]: { hash, doneAt } } 나이스 저장 완료 (이 PC). 드라이브에 연결되면 records[].neis 로 올린다
-  drive: { connected: false },
+  drive: { connected: false },  // { connected, lastSyncAt, stamp: 마지막으로 받은 드라이브 파일의 version|modifiedTime }
+  driveExpired: false, // 구글 연결이 만료되어 자동으로 받지 못함
   tabId: null,
   det: null,         // page detect 결과
   phase: 'idle',     // idle | filling | review | confirm | saving
-  run: null,         // { cond, targets }
+  run: null,         // { cond, rowKeys, targets }
   results: {},       // { [id]: { status, neisText } }
   progress: null,
   notice: null,      // { kind: 'info'|'block', title, body }
@@ -82,10 +83,13 @@ async function detect() {
   if (detecting || S.phase !== 'idle') return;
   detecting = true;
   const before = JSON.stringify([S.tabId, S.det]);
+  const view = (d) => JSON.stringify(d && d.cond ? [d.cond, d.rowKeys, d.rowCount] : null);
+  const beforeView = view(S.det);
   try {
     const tab = await findTab();
     S.tabId = tab ? tab.id : null;
     S.det = tab ? await cmd('detect').catch(() => null) : null;
+    if (S.det && S.det.cond && view(S.det) !== beforeView) autoPull(true); // 강의실·조건을 바꿔 조회함
   } finally {
     detecting = false;
     if (JSON.stringify([S.tabId, S.det]) !== before) render(); // 2초마다 다시 그리면 선택·스크롤이 풀리므로 바뀐 때만
@@ -99,6 +103,13 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if (ev.type === 'progress') S.progress = ev;
   render();
 });
+
+// 이 화면(조회 조건 + 지금 표에 있는 학생)의 글. 교과세특은 강의실을 바꿔 조회하면 그 반 학생만 나온다.
+// 반환 { list, hidden: 조건은 맞지만 지금 표에 없는 학생 글 수 }
+function screenItems(items, cond, rowKeys) {
+  return onScreen(itemsFor(items, cond), rowKeys);
+}
+const curScreen = () => (S.run ? screenItems(activeItems(S.data), S.run.cond, S.run.rowKeys) : screenItems(activeItems(S.data), S.det.cond, S.det.rowKeys));
 
 // ---------- 학생별 상태 ----------
 function itemState(it) {
@@ -124,7 +135,7 @@ function itemState(it) {
 }
 
 // 지금 화면에서 입력을 시작할 수 있는지. 안 되면 이유 문장
-function blockReason(list) {
+function blockReason(list, hidden) {
   const det = S.det;
   if (det && det.ver !== EXT_VER) return '나이스 페이지에 옛 버전 확장 코드가 남아 있습니다. 나이스 탭을 새로고침(F5)하세요.';
   if (!det || det.state === 'none') return '나이스 생기부 입력 화면이 열려 있지 않습니다.';
@@ -137,6 +148,7 @@ function blockReason(list) {
   const c = det.cond;
   if (S.data.schoolYear && c.schoolYear && S.data.schoolYear !== c.schoolYear) return `나이스 화면은 ${c.schoolYear}학년도, 불러온 글은 ${S.data.schoolYear}학년도입니다.`;
   if (S.data.semester && c.semester && S.data.semester !== c.semester) return `나이스 화면은 ${c.semester}학기, 불러온 글은 ${S.data.semester}학기입니다.`;
+  if (!list.length && hidden) return `지금 나이스 표(${classesOf(det.rowKeys) || '이 강의실'})에는 불러온 글의 학생이 없습니다. 나이스에서 다른 강의실(반)을 골라 [조회]하세요.`;
   if (!list.length) return `불러온 글 중 이 화면 조건(${condLabel(c)})에 맞는 글이 없습니다. 나이스에서 조회 조건을 바꾸세요.`;
   if (det.dirtyRows) return `나이스 표에 저장하지 않은 변경이 ${det.dirtyRows}행 있습니다. 나이스 [조회]로 되돌린 뒤 시작하세요.`;
   if (det.dialog) return `나이스 창이 떠 있습니다: ${det.dialog}`;
@@ -146,8 +158,9 @@ function blockReason(list) {
 
 // ---------- 동작 ----------
 async function startFill() {
-  let list = itemsFor(activeItems(S.data), S.det.cond);
-  const reason = blockReason(list);
+  const rowKeys = S.det.rowKeys;
+  let { list, hidden } = screenItems(activeItems(S.data), S.det.cond, rowKeys);
+  const reason = blockReason(list, hidden);
   if (reason) { toast(reason); return; }
   // 드라이브 글이면 입력 직전에 다시 받는다. 그 사이 웹앱에서 바뀐 글은 입력하지 않고 새 글을 보여 준 뒤 멈춘다 (계약 19절)
   const driveSrc = S.data.sources.find((x) => x.kind === 'drive' && x.on);
@@ -158,17 +171,17 @@ async function startFill() {
       render();
       return;
     }
-    const sig = (items) => itemsFor(items, S.det.cond).map((it) => `${it.id}:${it.hash}`).join(',');
+    const sig = (items) => screenItems(items, S.det.cond, rowKeys).list.map((it) => `${it.id}:${it.hash}`).join(',');
     if (sig(fresh.items) !== sig(S.data.items.filter((it) => it.src === 'drive'))) {
       await setData(fresh, DRIVE_SRC());
       S.notice = { kind: 'info', title: '웹앱에서 바뀐 글을 새로 받았습니다', body: '학생 목록을 확인한 뒤 [입력 시작]을 다시 누르세요.' };
       render();
       return;
     }
-    list = itemsFor(activeItems(S.data), S.det.cond);
+    list = screenItems(activeItems(S.data), S.det.cond, rowKeys).list;
   }
   const targets = list.filter((it) => itemState(it).key === 'wait');
-  S.run = { cond: S.det.cond, targets };
+  S.run = { cond: S.det.cond, rowKeys, targets };
   S.results = {};
   S.notice = null;
   S.phase = 'filling';
@@ -266,12 +279,12 @@ ${lines}${list.length > 15 ? `
 
 // ---------- 데이터 ----------
 const DRIVE_SRC = (mod) => ({ id: 'drive', kind: 'drive', name: 'sgb-data.json', detail: `구글 드라이브 (웹앱이 저장한 전체 데이터)${mod ? ` · 드라이브 수정 ${timeStr(Date.parse(mod))}` : ''}` });
-async function setData(d, src) {
+async function setData(d, src, msg) {
   const r = addSource(S.data, d, src);
   S.data = r.data;
   await saveKey(K.data, S.data);
   S.results = {};
-  toast(`${src.name}: 글 ${d.items.length}개를 불러왔습니다.${r.replacedOthers ? ' 학년도·학기가 달라 이전에 불러온 파일은 뺐습니다.' : ''}`);
+  toast(`${msg || `${src.name}: 글 ${d.items.length}개를 불러왔습니다.`}${r.replacedOthers ? ' 학년도·학기가 달라 이전에 불러온 파일은 뺐습니다.' : ''}`);
   addLog(`불러옴: ${src.name} (${src.kind}, ${d.items.length}개)`);
   render();
 }
@@ -318,15 +331,48 @@ async function importFile(file) {
 async function pullDrive(interactive) {
   try {
     const token = await getToken(interactive);
-    const { fileId, data, modifiedTime } = await download(token);
+    const { fileId, data, modifiedTime, stamp } = await download(token);
     if (!fileId) { toast('드라이브에 생기부 데이터(sgb-data.json)가 없습니다. 웹앱에서 드라이브 연결을 먼저 하세요.'); return; }
-    S.drive = { connected: true, lastSyncAt: Date.now() };
+    S.drive = { connected: true, lastSyncAt: Date.now(), stamp };
+    S.driveExpired = false;
     await saveKey(K.drive, S.drive);
     const d = await fromDriveData(data);
     await setData(d, DRIVE_SRC(modifiedTime));
     if (d.skipped) toast(`학생 이름이나 번호가 없는 ${d.skipped}개는 뺐습니다.`);
     await pushDoneToDrive(); // 전에 못 올린 입력 완료가 있으면 이때 올린다
   } catch (e) { toast(e.message); }
+}
+// 드라이브 글 자동으로 다시 받기: 웹앱에서 고친 글이 [드라이브에서 다시 받기] 없이 들어온다.
+// 30초마다와 나이스 조회 결과가 바뀔 때(강의실을 바꿔 조회) 파일의 바뀜 표시만 보고, 바뀌었을 때만 본문을 받는다.
+// 입력 중·확인 중에는 받지 않는다. 저장된 토큰만 쓰고, 만료되면 조회가 바뀔 때만 로그인 창 없이 다시 받아 본다 (5분에 한 번).
+let autoBusy = false;
+let lastRenew = 0;
+async function autoPull(renew) {
+  if (autoBusy || S.phase !== 'idle' || !hasClientId() || !S.drive.connected) return;
+  const src = S.data && S.data.sources.find((x) => x.kind === 'drive');
+  if (!src || !src.on) return; // 드라이브 글을 빼거나 체크를 끈 경우는 그대로 둔다
+  autoBusy = true;
+  try {
+    let token = await peekToken();
+    if (!token && renew && Date.now() - lastRenew > 5 * 60000) {
+      lastRenew = Date.now();
+      token = await getToken(false).catch(() => null);
+    }
+    if (!token) { if (!S.driveExpired) { S.driveExpired = true; render(); } return; }
+    if (S.driveExpired) { S.driveExpired = false; render(); }
+    const f = await fileStamp(token);
+    if (!f || !f.stamp || f.stamp === S.drive.stamp) return;
+    const data = await downloadById(token, f.fileId);
+    if (S.phase !== 'idle') return;
+    const d = await fromDriveData(data);
+    S.drive = { ...S.drive, connected: true, lastSyncAt: Date.now(), stamp: f.stamp };
+    await saveKey(K.drive, S.drive);
+    await setData(d, DRIVE_SRC(f.modifiedTime), `드라이브에서 바뀐 글을 자동으로 받았습니다 (글 ${d.items.length}개).`);
+  } catch (e) {
+    addLog(`드라이브 자동 확인 실패: ${e.message}`, 'warn');
+  } finally {
+    autoBusy = false;
+  }
 }
 // 이 PC의 입력 완료를 드라이브에 반영 (계약 19절): 받기 -> 해당 기록 neis 만 고치기 -> 올리기 직전 version 확인 -> 바뀌었으면 처음부터 (최대 3번)
 async function pushDoneToDrive() {
@@ -340,7 +386,9 @@ async function pushDoneToDrive() {
       const n = await applyNeisDone(data, saved);
       if (!n) return;
       if (metaStamp(await getMeta(token, fileId)) !== stamp) continue; // 받은 뒤 다른 기기가 올림
-      await upload(token, fileId, data);
+      const up = await upload(token, fileId, data);
+      // 방금 올린 것은 자동 확인에서 다시 받지 않는다. 이전에 받은 것과 같은 판일 때만 (그 사이 웹앱이 바꿨으면 받아야 함)
+      if (S.drive.stamp === stamp && up && up.stamp) { S.drive = { ...S.drive, stamp: up.stamp }; await saveKey(K.drive, S.drive); }
       addLog(`드라이브에 입력 완료 ${n}건 반영`);
       return;
     }
@@ -427,7 +475,7 @@ function screenCard() {
   else {
     const c = det.cond;
     body = `<div class="strong">나이스 생기부 화면 감지됨: ${esc(c.screenLabel)}</div>
-      <div class="small">${esc([c.schoolYear && `${c.schoolYear}학년도`, c.semester && `${c.semester}학기`, condLabel(c)].filter(Boolean).join(' '))} · 학생 ${det.rowCount}명</div>${det.closed ? `<div class="small danger-text">${esc(det.closed)}</div>` : ''}`;
+      <div class="small">${esc([c.schoolYear && `${c.schoolYear}학년도`, c.semester && `${c.semester}학기`, condLabel(c)].filter(Boolean).join(' '))} · 학생 ${det.rowCount}명${classesOf(det.rowKeys) ? ` (${esc(classesOf(det.rowKeys))})` : ''}</div>${det.closed ? `<div class="small danger-text">${esc(det.closed)}</div>` : ''}`;
   }
   const verifyNote = det && !det.verified
     ? `<div class="hint">${det.mock ? '가상 나이스 화면입니다 (시험용).' : '실제 입력 방식 시험 전이라 읽기만 합니다.'}</div>` : '';
@@ -451,7 +499,12 @@ function dataCard() {
     : '<div class="muted small">불러온 글이 없습니다. 웹앱에서 상태가 &quot;완료&quot;인 글만 가져옵니다. [파일 불러오기]는 웹앱의 NEIS 입력 파일(JSON)과 엑셀(.xlsx)을 읽으며, 여러 파일을 한꺼번에 고르거나 이 패널에 끌어다 놓을 수 있습니다.</div>';
   const drive = hasClientId()
     ? `<button class="btn btn-secondary btn-sm" data-act="drive">${S.drive.connected ? '드라이브에서 다시 받기' : '구글 드라이브에서 받기'}</button>` : '';
-  return `<section class="card stack-sm"><div class="section-title">생기부 글</div>${summary}
+  const auto = hasClientId() && S.drive.connected
+    ? (S.driveExpired
+      ? '<div class="hint">구글 연결이 만료되어 드라이브 글을 자동으로 받지 못합니다. [드라이브에서 다시 받기]를 한 번 누르면 다시 자동으로 받습니다.</div>'
+      : '<div class="small muted">웹앱에서 고친 글은 30초마다, 그리고 나이스에서 [조회]할 때 자동으로 받습니다.</div>')
+    : '';
+  return `<section class="card stack-sm"><div class="section-title">생기부 글</div>${summary}${auto}
     <div class="btn-row">${drive}<button class="btn btn-secondary btn-sm" data-act="file">파일 불러오기</button>
     ${d ? '<button class="btn btn-ghost btn-sm" data-act="clear">이 PC의 생기부 데이터 모두 지우기</button>' : ''}</div></section>`;
 }
@@ -470,13 +523,14 @@ function studentRow(it, showTexts) {
       <div class="list-meta wrap">${it.bytes}바이트${st.why ? ` · ${esc(st.why)}` : ''}</div>${texts}</div>
     <div class="list-side"><span class="badge ${st.cls}">${esc(st.label)}</span>${choose}</div></li>`;
 }
-function studentsCard(list) {
+function studentsCard(list, hidden) {
   if (!list.length) return '';
   const showTexts = S.phase === 'review';
-  return `<section class="card card-flush"><div class="list-group-head"><span class="strong">이 화면 학생 ${list.length}명</span></div>
+  const rest = hidden ? `<div class="small muted">다른 강의실(반) 학생 ${hidden}명은 나이스에서 그 강의실을 조회하면 나옵니다.</div>` : '';
+  return `<section class="card card-flush"><div class="list-group-head"><span class="strong">이 화면 학생 ${list.length}명</span>${rest}</div>
     <ul class="list">${list.map((it) => studentRow(it, showTexts)).join('')}</ul></section>`;
 }
-function actions(list) {
+function actions(list, hidden) {
   if (S.phase === 'filling') {
     const p = S.progress;
     return `<div class="sgb-progress">입력 중 ${p ? `${p.done}/${p.total}` : ''}</div><button class="btn btn-danger-outline btn-block" data-act="stop">멈추기</button>`;
@@ -501,7 +555,7 @@ function actions(list) {
       <button class="btn btn-secondary btn-block" data-act="back">뒤로</button>`;
   }
   if (S.phase === 'saving') return '<div class="sgb-progress">나이스에 저장하는 중입니다. 나이스 화면을 건드리지 마세요.</div>';
-  const reason = blockReason(list);
+  const reason = blockReason(list, hidden);
   return `${reason ? `<div class="hint">${esc(reason)}</div>` : ''}
     <button class="btn btn-primary btn-block" data-act="start" ${reason ? 'disabled' : ''}>입력 시작</button>`;
 }
@@ -520,9 +574,9 @@ function toolsCard() {
 }
 function render() {
   if (!root) return;
-  const list = S.data && S.det && S.det.cond ? itemsFor(activeItems(S.data), (S.run && S.run.cond) || S.det.cond) : [];
+  const { list, hidden } = S.data && S.det && S.det.cond ? curScreen() : { list: [], hidden: 0 };
   const open = root.querySelector('details.log') && root.querySelector('details.log').open;
-  root.innerHTML = `${updateBand()}${noticeHtml(S.notice)}${screenCard()}${dataCard()}${studentsCard(list)}<section class="stack-sm">${actions(list)}</section>${toolsCard()}`;
+  root.innerHTML = `${updateBand()}${noticeHtml(S.notice)}${screenCard()}${dataCard()}${studentsCard(list, hidden)}<section class="stack-sm">${actions(list, hidden)}</section>${toolsCard()}`;
   if (open) root.querySelector('details.log').open = true;
 }
 
@@ -564,10 +618,13 @@ export async function mount(el) {
   await loadState();
   render();
   checkUpdate();
+  setInterval(checkUpdate, 60 * 60000); // 패널을 하루 종일 열어 두어도 새 버전을 알 수 있게 한 시간마다
   await detect();
   chrome.tabs.onActivated.addListener(() => detect());
   chrome.tabs.onUpdated.addListener((id, info) => { if (info.status === 'complete') detect(); });
   setInterval(detect, 2000); // 나이스 조회 조건은 페이지 이동 없이 바뀌므로 대기 중에만 가볍게 확인
+  setInterval(() => autoPull(false), 30000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoPull(false); });
 }
 
 const el = document.getElementById('sgb-root');

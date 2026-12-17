@@ -93,6 +93,7 @@ const it = (id, no, name, text, grade = 3, classNo = 10) => ({ id, grade, classN
   assert.deepEqual({ ...r.cond }, { ...COND, screenLabel: '자율·자치활동(자율활동)관리' });   // 학기는 dsSwcSem 에서
   assert.equal(r.rowCount, 3);
   assert.equal(r.closed, null);
+  assert.equal(r.rowKeys, null);   // 표에 학년·반 열이 없는 화면은 거르지 않음
 
   sc.shown = false;     // 다른 탭으로 옮김
   assert.equal((await env.cmd('detect')).result.state, 'hidden');
@@ -242,6 +243,8 @@ assert.equal((await makeEnv({ verified: false, screens: [] }).cmd('detect')).res
   const env = makeEnv({ verified: true, screens: [sc] });
   const det = (await env.cmd('detect')).result;
   assert.equal(det.cond.area, 'subject'); assert.equal(det.cond.subject, '과학'); assert.equal(det.cond.grade, 3); assert.equal(det.cond.classNo, null);
+  assert.deepEqual([...det.rowKeys], ['3|8|1', '3|8|2', '3|8|3']);   // 지금 강의실 표의 학생 (이름 없음)
+  assert.ok(!JSON.stringify(det).includes('가나'));
   const cond = { screen: 'subject', schoolYear: 2026, semester: 2, grade: 3, classNo: null, area: 'subject', subject: '과학' };
   const long = '가'.repeat(10);   // 30바이트
   const r = await env.cmd('fill', { cond, items: [it('a', 1, '가나', long, 3, 8), it('b', 2, '다라', long, 3, 8), it('c', 3, '마바', '글', 3, 8)] });

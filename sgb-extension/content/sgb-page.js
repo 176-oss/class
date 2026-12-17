@@ -226,7 +226,7 @@
   const commands = {
     async detect() {
       const list = instances();
-      const out = { ver: CFG.version || null, cpr: !!list, mock: MOCK, writeAllowed: WRITE_ALLOWED, verified: CFG.verified === true, state: 'none', hiddenLabel: null, cond: null, rowCount: 0, dirtyRows: 0, dialog: null, closed: null };
+      const out = { ver: CFG.version || null, cpr: !!list, mock: MOCK, writeAllowed: WRITE_ALLOWED, verified: CFG.verified === true, state: 'none', hiddenLabel: null, cond: null, rowCount: 0, rowKeys: null, dirtyRows: 0, dialog: null, closed: null };
       const f = findScreen();
       if (!f) {
         const h = hiddenScreen();
@@ -240,6 +240,14 @@
         const ds = dataSet(f);
         out.rowCount = ds.getRowCount();
         for (let r = 0; r < out.rowCount; r++) if (!isClean(ds.getRowState(r))) out.dirtyRows++;
+        // 표에 학년·반 열이 있는 화면(교과세특 강의실, 동아리)은 지금 표에 있는 학생의 학년|반|번호만 알린다 (이름은 넣지 않음).
+        // 사이드 패널은 이것으로 이 강의실 학생만 고른다.
+        const C = COLS(f);
+        if (out.cond && C.grade && C.classNo) {
+          const keys = [];
+          for (let r = 0; r < out.rowCount; r++) keys.push(rowKey(f, ds, r, out.cond));
+          out.rowKeys = keys;
+        }
       } catch (e) { /* 표 없음 */ }
       const dlg = cmnDialogs()[0];
       if (dlg) out.dialog = cmnMessage(dlg);
