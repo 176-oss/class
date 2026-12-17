@@ -143,6 +143,26 @@ export function nextGroupName(groups) {
 export const CLEAR_PARTS = { final: '최종본', draft: '초안과 후보', memo: '메모' };
 
 /**
+ * 고른 기록을 한꺼번에 완료로 (on) 또는 완료 풀기 (!on).
+ * 완료: 최종본이 있고 아직 완료가 아닌 기록만. 최종본이 비면 건너뜀.
+ * 반환: { ids: 바꿀 기록 id, summary: { changed, empty, already } }
+ */
+export function planDone(records, on = true) {
+  const out = { ids: [], summary: { changed: 0, empty: 0, already: 0 } };
+  for (const r of Array.isArray(records) ? records : []) {
+    if (!r) continue;
+    const done = r.status === 'done';
+    if (on) {
+      if (done) { out.summary.already += 1; continue; }
+      if (!String(r.final ?? '').trim()) { out.summary.empty += 1; continue; }
+    } else if (!done) { out.summary.already += 1; continue; }
+    out.ids.push(r.id);
+    out.summary.changed += 1;
+  }
+  return out;
+}
+
+/**
  * 고른 학생의 작성 내용 지우기 계획 (순수). records: [{ id, memo, draft, final, candidates, status }]
  * parts: { final, draft, memo } 중 지울 것. includeDone 이 아니면 완료한 기록은 건너뛴다.
  * 반환: { patches:[{ id, patch, before }], summary:{ cleared, empty, done } } — before 는 되돌리기용

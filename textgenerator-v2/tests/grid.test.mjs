@@ -195,3 +195,19 @@ test('학생 찾기: 이름 일부, 초성, 번호, 학번, 여러 낱말', () =
   assert.ok(!matchStudent(st, '도윤'));
   assert.ok(!matchStudent(st, '   '));
 });
+
+test('planDone: 최종본이 있는 학생만 한꺼번에 완료, 풀기는 완료한 학생만', async () => {
+  const { planDone } = await import('../js/core/grid.js');
+  const recs = [
+    { id: 'a', final: '글이 있음.', status: 'draft' },
+    { id: 'b', final: '   ', status: 'memo' },
+    { id: 'c', final: '완료한 글.', status: 'done' },
+    null,
+  ];
+  const on = planDone(recs, true);
+  assert.deepEqual(on.ids, ['a']);
+  assert.deepEqual(on.summary, { changed: 1, empty: 1, already: 1 });
+  const off = planDone(recs, false);
+  assert.deepEqual(off.ids, ['c']);
+  assert.equal(off.summary.changed, 1);
+});
