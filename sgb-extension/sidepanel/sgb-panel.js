@@ -618,6 +618,7 @@ export async function mount(el) {
   await loadState();
   render();
   checkUpdate();
+  setInterval(checkUpdate, 60 * 60000); // 패널을 하루 종일 열어 두어도 새 버전을 알 수 있게 한 시간마다
   await detect();
   chrome.tabs.onActivated.addListener(() => detect());
   chrome.tabs.onUpdated.addListener((id, info) => { if (info.status === 'complete') detect(); });
