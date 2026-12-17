@@ -347,31 +347,64 @@ async function pullDrive(interactive) {
 // 입력 중·확인 중에는 받지 않는다. 저장된 토큰만 쓰고, 만료되면 조회가 바뀔 때만 로그인 창 없이 다시 받아 본다 (5분에 한 번).
 let autoBusy = false;
 let lastRenew = 0;
-async function autoPull(renew) {
-  if (autoBusy || S.phase !== 'idle' || !hasClientId() || !S.drive.connected) return;
+// 반환: 'changed' | 'same' | 'skip' | 'expired' | 'busy' | 'error'. interactive 는 선생님이 [새로고침]을 누른 때 (만료되면 로그인 창을 띄움)
+async function autoPull(renew, interactive) {
+  if (autoBusy) return 'busy';
+  if (S.phase !== 'idle' || !hasClientId() || !S.drive.connected) return 'skip';
   const src = S.data && S.data.sources.find((x) => x.kind === 'drive');
-  if (!src || !src.on) return; // 드라이브 글을 빼거나 체크를 끈 경우는 그대로 둔다
+  if (!src || !src.on) return 'skip'; // 드라이브 글을 빼거나 체크를 끈 경우는 그대로 둔다
   autoBusy = true;
   try {
     let token = await peekToken();
-    if (!token && renew && Date.now() - lastRenew > 5 * 60000) {
+    if (!token && interactive) token = await getToken(true).catch(() => null);
+    else if (!token && renew && Date.now() - lastRenew > 5 * 60000) {
       lastRenew = Date.now();
       token = await getToken(false).catch(() => null);
     }
-    if (!token) { if (!S.driveExpired) { S.driveExpired = true; render(); } return; }
+    if (!token) { if (!S.driveExpired) { S.driveExpired = true; render(); } return 'expired'; }
     if (S.driveExpired) { S.driveExpired = false; render(); }
     const f = await fileStamp(token);
-    if (!f || !f.stamp || f.stamp === S.drive.stamp) return;
+    if (!f || !f.stamp || f.stamp === S.drive.stamp) return 'same';
     const data = await downloadById(token, f.fileId);
-    if (S.phase !== 'idle') return;
+    if (S.phase !== 'idle') return 'skip';
     const d = await fromDriveData(data);
     S.drive = { ...S.drive, connected: true, lastSyncAt: Date.now(), stamp: f.stamp };
     await saveKey(K.drive, S.drive);
-    await setData(d, DRIVE_SRC(f.modifiedTime), `드라이브에서 바뀐 글을 자동으로 받았습니다 (글 ${d.items.length}개).`);
+    await setData(d, DRIVE_SRC(f.modifiedTime), `드라이브에서 바뀐 글을 ${interactive ? '' : '자동으로 '}받았습니다 (글 ${d.items.length}개).`);
+    return 'changed';
   } catch (e) {
     addLog(`드라이브 자동 확인 실패: ${e.message}`, 'warn');
+    return 'error';
   } finally {
     autoBusy = false;
+  }
+}
+// [새로고침]: 나이스 화면 다시 읽기 + 드라이브에서 바뀐 글 받기 + 새 버전 확인. 나이스 [조회]는 누르지 않는다.
+let refreshing = false;
+function setRefreshBusy(on) {
+  const b = document.getElementById('sgbRefresh');
+  if (!b) return;
+  b.disabled = on;
+  b.setAttribute('aria-busy', on ? 'true' : 'false');
+}
+async function refreshAll() {
+  if (refreshing) return;
+  if (S.phase !== 'idle') { toast('입력·확인 중에는 새로고침하지 않습니다. 저장하거나 멈춘 뒤 누르세요.'); return; }
+  refreshing = true;
+  setRefreshBusy(true);
+  try {
+    while (detecting) await new Promise((r) => setTimeout(r, 100));
+    await detect();
+    checkUpdate();
+    const drive = await autoPull(true, true);
+    if (drive === 'changed') return; // 받은 글 수는 setData 가 알림
+    const screen = !S.det || S.det.state !== 'active' ? '나이스 생기부 입력 화면이 열려 있지 않습니다.'
+      : !S.det.cond ? '나이스에서 [조회]를 눌러 학생 표를 띄우세요.' : '나이스 화면을 다시 읽었습니다.';
+    const tail = { same: ' 드라이브 글은 바뀐 것이 없습니다.', expired: ' 구글 연결이 끝나 드라이브 글은 받지 못했습니다.', error: ' 드라이브 글을 확인하지 못했습니다.' }[drive] || '';
+    toast(screen + tail);
+  } finally {
+    refreshing = false;
+    setRefreshBusy(false);
   }
 }
 // 이 PC의 입력 완료를 드라이브에 반영 (계약 19절): 받기 -> 해당 기록 neis 만 고치기 -> 올리기 직전 version 확인 -> 바뀌었으면 처음부터 (최대 3번)
@@ -501,8 +534,8 @@ function dataCard() {
     ? `<button class="btn btn-secondary btn-sm" data-act="drive">${S.drive.connected ? '드라이브에서 다시 받기' : '구글 드라이브에서 받기'}</button>` : '';
   const auto = hasClientId() && S.drive.connected
     ? (S.driveExpired
-      ? '<div class="hint">구글 연결이 만료되어 드라이브 글을 자동으로 받지 못합니다. [드라이브에서 다시 받기]를 한 번 누르면 다시 자동으로 받습니다.</div>'
-      : '<div class="small muted">웹앱에서 고친 글은 30초마다, 그리고 나이스에서 [조회]할 때 자동으로 받습니다.</div>')
+      ? '<div class="hint">구글 연결이 만료되어 드라이브 글을 자동으로 받지 못합니다. 위쪽 [새로고침]을 한 번 누르면 다시 연결되고 자동으로 받습니다.</div>'
+      : '<div class="small muted">웹앱에서 고친 글은 30초마다, 그리고 나이스에서 [조회]할 때 자동으로 받습니다. 바로 받으려면 위쪽 [새로고침]을 누르세요.</div>')
     : '';
   return `<section class="card stack-sm"><div class="section-title">생기부 글</div>${summary}${auto}
     <div class="btn-row">${drive}<button class="btn btn-secondary btn-sm" data-act="file">파일 불러오기</button>
@@ -526,8 +559,8 @@ function studentRow(it, showTexts) {
 function studentsCard(list, hidden) {
   if (!list.length) return '';
   const showTexts = S.phase === 'review';
-  const rest = hidden ? `<div class="small muted">다른 강의실(반) 학생 ${hidden}명은 나이스에서 그 강의실을 조회하면 나옵니다.</div>` : '';
-  return `<section class="card card-flush"><div class="list-group-head"><span class="strong">이 화면 학생 ${list.length}명</span>${rest}</div>
+  const rest = hidden ? `<div class="small muted sgb-head-note">다른 강의실(반) 학생 ${hidden}명은 나이스에서 그 강의실을 조회하면 나옵니다.</div>` : '';
+  return `<section class="card card-flush"><div class="list-group-head sgb-head"><div class="strong">이 화면 학생 ${list.length}명</div>${rest}</div>
     <ul class="list">${list.map((it) => studentRow(it, showTexts)).join('')}</ul></section>`;
 }
 function actions(list, hidden) {
@@ -591,6 +624,7 @@ async function onClick(ev) {
   else if (act === 'save') saveNow();
   else if (act === 'file') document.getElementById('sgbFile').click();
   else if (act === 'drive') pullDrive(true);
+  else if (act === 'refresh') refreshAll();
   else if (act === 'clear') clearAll();
   else if (act === 'toggle') toggleSource(b.dataset.id, b.checked);
   else if (act === 'remove') removeSource(b.dataset.id);
@@ -604,6 +638,7 @@ async function onClick(ev) {
 export async function mount(el) {
   root = el;
   root.addEventListener('click', onClick);
+  document.getElementById('sgbRefresh')?.addEventListener('click', refreshAll);
   document.getElementById('sgbFile').addEventListener('change', (e) => { const fs = Array.from(e.target.files || []); e.target.value = ''; (async () => { for (const f of fs) await importFile(f); })(); });
   // 파일을 패널에 끌어다 놓아도 불러온다 (여러 개 가능)
   const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');

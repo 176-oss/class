@@ -35,3 +35,10 @@
 .sgb-text-label { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--color-text-muted); }
 .sgb-survey { width: 100%; min-height: 120px; font-size: var(--fs-xs); font-family: inherit; }
 .sgb-progress { font-size: var(--fs-sm); color: var(--color-text-muted); }
+
+/* 위쪽 [새로고침] 단추와 학생 목록 제목 */
+.sgb-refresh { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.sgb-refresh[aria-busy="true"] .icon { animation: spin 1s linear infinite; }
+.sgb-refresh:disabled { opacity: 0.7; }
+.list-group-head.sgb-head { display: block; }
+.sgb-head-note { margin-top: 2px; font-weight: var(--fw-regular, 400); }
