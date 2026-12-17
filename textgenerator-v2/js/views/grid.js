@@ -15,7 +15,7 @@ import { pickExamples } from '../core/style.js';
 import { createBatch } from '../core/batch.js';
 import { writeBatch, groupsForCheck } from '../core/handoff.js';
 import { refsForStudent, studentsInRef } from '../core/ref-split.js';
-import { eventsForPrompt, checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList, parseEventSheet, pickEventSheet, matchStudent } from '../core/grid.js';
+import { eventsForPrompt, checkCell, tidyText, composeMemo, planPaste, PASTE_MODES, CLEAR_PARTS, planClear, planDone, assignedDrafts, removeCandidate, candidateTarget, autoAssign, parseStandards, standardsText, groupOfStudent, saveGroup, nextGroupName, EVENT_AREAS, formatEventDate, eventLabel, saveEvent, missingEventLabels, parseEventList, parseEventSheet, pickEventSheet, matchStudent } from '../core/grid.js';
 import { readSheetBook } from '../xlsx-io.js';
 
 const G = {
@@ -400,6 +400,7 @@ function rowEl(row) {
         if (c.count) toast(`${student.name}: 문제 ${c.count}건이 남은 채 완료로 표시했습니다`);
       } else store.updateRecord(id, { status: deriveStatus({ ...cur, status: 'x' }) });
       refreshRow(id);
+      if (G.selected.has(id)) renderBar(); // 선택 막대의 완료 단추 인원수
     },
   });
   const stdBtn = h('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'aria-label': `${student.name} 성취기준 고르기`, onclick: () => openStandards(row) });
@@ -777,9 +778,45 @@ function renderBar() {
     n ? h('div', { class: 'row grid-selbar', role: 'status' },
       h('strong', {}, `${n}명 선택`),
       G.panel ? null : h('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: openPanel }, '초안 만들기 패널 열기'),
+      doneButtons(),
       h('button', { type: 'button', class: 'btn btn-danger btn-sm', onclick: openClearDialog }, '작성 내용 지우기'),
       h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => clearSelection() }, `선택 모두 해제 (${G.selected.size}명)`)) : null);
 }
+/** 선택 막대: 고른 학생을 한꺼번에 완료로 / 완료 풀기 */
+function doneButtons() {
+  const recs = selectedRows().map((r) => liveRec(r.rec));
+  const can = planDone(recs, true).summary.changed;
+  const undo = planDone(recs, false).summary.changed;
+  return [
+    h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'bar-done', disabled: !can, title: can ? '' : '최종본이 있고 아직 완료가 아닌 학생이 없습니다', onclick: () => markDoneSelected(true) }, icon('check'), `완료로 표시${can ? ` (${can}명)` : ''}`),
+    undo ? h('button', { type: 'button', class: 'btn btn-ghost btn-sm', id: 'bar-undone', onclick: () => markDoneSelected(false) }, `완료 풀기 (${undo}명)`) : null,
+  ];
+}
+function markDoneSelected(on) {
+  flushEdits();
+  const recs = selectedRows().map((r) => store.state.records.get(r.rec.id) || r.rec);
+  const p = planDone(recs, on);
+  if (!p.ids.length) { toast(on ? '완료로 표시할 학생이 없습니다 (최종본이 비었거나 이미 완료)' : '완료를 풀 학생이 없습니다'); return; }
+  const before = new Map(p.ids.map((id) => [id, store.state.records.get(id)?.status]));
+  let issues = 0;
+  for (const id of p.ids) {
+    const cur = store.state.records.get(id);
+    if (on) { if (checkOfText(cur, cur.final).count) issues += 1; store.updateRecord(id, { status: 'done' }); }
+    else store.updateRecord(id, { status: deriveStatus({ ...cur, status: 'x' }) });
+    refreshRow(id);
+  }
+  renderBar(); if (G.panel) renderPanel();
+  const s = p.summary;
+  const msg = on
+    ? `${s.changed}명을 완료로 표시했습니다.${s.empty ? ` 최종본이 빈 ${s.empty}명은 건너뜀.` : ''}${issues ? ` 문제가 남은 학생 ${issues}명.` : ''}`
+    : `${s.changed}명의 완료를 풀었습니다.`;
+  toast(msg, { action: '되돌리기', onAction: () => {
+    for (const [id, st] of before) { store.updateRecord(id, { status: st }); refreshRow(id); }
+    renderBar(); if (G.panel) renderPanel();
+    toast('되돌렸습니다');
+  } });
+}
+
 /** 고른 학생 모두 해제 (숨긴 반에서 고른 학생까지). all: 학생 고르기 판에서 누르면 명단도 비운다 */
 function clearSelection(all = false) {
   const n = all ? new Set([...G.selected, ...G.listed]).size : G.selected.size;
