@@ -1181,7 +1181,7 @@ function gradeGuess() {
   const count = new Map();
   for (const c of classesForArea()) for (const st of store.studentsOf(c)) {
     const g = Number(String(st.studentId || '')[0]);
-    if (g >= 1 && g <= 6) count.set(g, (count.get(g) || 0) + 1);
+    if (g >= 1 && g <= 3) count.set(g, (count.get(g) || 0) + 1);
   }
   return [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 }
@@ -1375,7 +1375,7 @@ function showEvents() {
   const fileBody = h('div', { class: 'stack gap-1', 'aria-live': 'polite' });
   const sheetSel = h('select', { class: 'select', id: 'ev-sheet', onchange: () => renderFile() });
   const gradeSel = h('select', { class: 'select', id: 'ev-grade', onchange: () => renderFile() },
-    h('option', { value: '' }, '모든 학년'), [1, 2, 3, 4, 5, 6].map((g) => h('option', { value: String(g) }, `${g}학년`)));
+    h('option', { value: '' }, '모든 학년'), [1, 2, 3].map((g) => h('option', { value: String(g) }, `${g}학년`)));
   gradeSel.value = String(gradeGuess());
   function renderFile() {
     const r = parseEventSheet(book.rows(sheetSel.value), { year, grade: Number(gradeSel.value) || null });

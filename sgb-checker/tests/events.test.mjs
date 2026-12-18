@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonDate, parseEventList, checkEvents, eventLabel, parseEventSheet, pickEventSheets, mergeEventResults, gradesOfCell } from '../rules/events.js';
+import { canonDate, parseEventList, checkEvents, eventLabel, parseEventSheet, pickEventSheets, mergeEventResults, gradesOfCell, applyEventEdits } from '../rules/events.js';
 import { checkText } from '../rules/check.js';
 
 const ctx = (o = {}) => ({ school: 'mid', area: 'autonomy', subject: '', limitBytes: 1500, names: [], schoolWords: [], schoolYear: 2026, ...o });
@@ -122,3 +122,21 @@ test('pickEventSheets·mergeEventResults: 자율·진로 시트를 모두 골라
   assert.deepEqual(m.errors, ['[자율] 5행: 날짜 없음']);
   assert.equal(m.skippedGrade, 3);
 });
+
+test('applyEventEdits: 고친 행사명 반영, 뺀 것·이름을 비운 것 빼기, 같아진 행사는 하나', () => {
+  const ev = [
+    { name: '가나중 축제', date: '2026.10.20.' },
+    { name: '체육대회', date: '2026.05.14.' },
+    { name: '진로의 날', date: '2026.06.03.' },
+    { name: '진로 탐색의 날', date: '2026.06.03.' },
+    { name: '직업인 특강', date: '2026.07.10.' },
+  ];
+  const edits = new Map([['가나중 축제|2026.10.20.', '  학교   축제 '], ['진로 탐색의 날|2026.06.03.', '진로의 날'], ['직업인 특강|2026.07.10.', '   ']]);
+  const skips = new Set(['체육대회|2026.05.14.']);
+  assert.deepEqual(applyEventEdits(ev, edits, skips), [
+    { name: '학교 축제', date: '2026.10.20.' },
+    { name: '진로의 날', date: '2026.06.03.' },
+  ]);
+  assert.deepEqual(applyEventEdits(ev), ev);
+});
+

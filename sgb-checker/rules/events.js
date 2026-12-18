@@ -226,3 +226,23 @@ export function mergeEventResults(results) {
   if (events.length > MAX_EVENTS) { errors.push(`행사는 ${MAX_EVENTS}개까지만 씁니다.`); events.length = MAX_EVENTS; }
   return { events, errors, skippedGrade };
 }
+
+/**
+ * 엑셀에서 읽은 행사에 고친 이름(edits: '원래 이름|날짜' -> 새 이름)과 뺀 것(skips: '원래 이름|날짜')을 반영.
+ * 이름을 비우면 뺌, 고친 뒤 같아진 행사는 하나만.
+ */
+export function applyEventEdits(events, edits = new Map(), skips = new Set()) {
+  const out = [];
+  const seen = new Set();
+  for (const e of Array.isArray(events) ? events : []) {
+    const k = `${e.name}|${e.date}`;
+    if (skips.has(k)) continue;
+    const name = edits.has(k) ? String(edits.get(k) ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) : e.name;
+    if (!name) continue;
+    const nk = `${name}|${e.date}`;
+    if (seen.has(nk)) continue;
+    seen.add(nk);
+    out.push({ name, date: e.date });
+  }
+  return out;
+}
