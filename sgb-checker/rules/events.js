@@ -138,3 +138,91 @@ export function checkEvents(text, events, year) {
   }
   return out;
 }
+
+/** 학년 칸 읽기: '1,2,3' -> [1,2,3], '3학년' -> [3], '1~3학년' -> [1,2,3]. 없으면 [] */
+export function gradesOfCell(text) {
+  const s = String(text ?? '');
+  const out = new Set();
+  for (const r of s.matchAll(/([1-6])\s*[~\-]\s*([1-6])/g)) for (let g = Number(r[1]); g <= Number(r[2]); g++) out.add(g);
+  if (!out.size) for (const r of s.matchAll(/[1-6]/g)) out.add(Number(r[0]));
+  return [...out].sort((a, b) => a - b);
+}
+
+const colLetter = (i) => (i < 26 ? String.fromCharCode(65 + i) : `${String.fromCharCode(64 + Math.floor(i / 26))}${String.fromCharCode(65 + (i % 26))}`);
+
+/**
+ * 학교에서 공유하는 생기부 안내 시트(예: 자율, 진로)를 그대로 읽기 (작성기와 같은 방식).
+ * 위 10행 안에서 '날짜' 칸과 '내용·행사·활동' 칸이 함께 있는 머리글을 찾고, 그 칸만 읽는다 (메모 칸, '합계' 줄은 건너뜀).
+ * 날짜 칸이 빈 줄(병합된 칸)은 위 줄 날짜를 이어 쓴다. grade 를 주면 '학년' 칸에 그 학년이 있는 행사만 (학년 칸이 비면 넣음).
+ * 머리글이 없으면 parseEventList 와 같다.
+ * 반환 { events, errors, skippedGrade, columns: { header(행 번호), date, name, grade(열 글자|null) } | null }
+ */
+export function parseEventSheet(rows, { year, grade = null } = {}) {
+  const table = (Array.isArray(rows) ? rows : []).map((r) => (Array.isArray(r) ? r : [r]).map((c) => String(c ?? '').trim()));
+  let h = -1; let dateCol = -1; let nameCol = -1; let gradeCol = -1;
+  for (let i = 0; i < Math.min(10, table.length) && h < 0; i++) {
+    const row = table[i];
+    const d = row.findIndex((c) => /^(날짜|일자|일시|기간)$/.test(c.replace(/\s+/g, '')));
+    if (d < 0) continue;
+    const n = row.findIndex((c, j) => j !== d && /(내용|행사|활동)/.test(c));
+    if (n < 0) continue;
+    h = i; dateCol = d; nameCol = n;
+    gradeCol = row.findIndex((c) => /^(대상\s*)?학년$/.test(c));
+  }
+  if (h < 0) return { ...parseEventList(table, year), skippedGrade: 0, columns: null };
+  const events = [];
+  const errors = [];
+  const seen = new Set();
+  let skippedGrade = 0;
+  let last = null;
+  for (let i = h + 1; i < table.length; i++) {
+    const row = table[i];
+    if (row.some((c) => /합계/.test(c))) continue;
+    const name = (row[nameCol] || '').replace(/\s+/g, ' ');
+    const raw = row[dateCol] || '';
+    if (raw) {
+      const d = flexibleDate(raw, year);
+      if (d) last = d;
+      else if (name) { errors.push(`${i + 1}행: '${raw.slice(0, 30)}'을(를) 날짜로 읽을 수 없습니다`); continue; }
+    }
+    if (!name) continue;
+    if (!last) { errors.push(`${i + 1}행: '${name.slice(0, 20)}'의 날짜가 없습니다.`); continue; }
+    if (grade && gradeCol >= 0) {
+      const gs = gradesOfCell(row[gradeCol]);
+      if (gs.length && !gs.includes(Number(grade))) { skippedGrade += 1; continue; }
+    }
+    const k = `${name}|${last}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    events.push({ name: name.slice(0, 60), date: last });
+  }
+  if (events.length > MAX_EVENTS) { errors.push(`행사는 ${MAX_EVENTS}개까지만 씁니다.`); events.length = MAX_EVENTS; }
+  return { events, errors, skippedGrade, columns: { header: h + 1, date: colLetter(dateCol), name: colLetter(nameCol), grade: gradeCol >= 0 ? colLetter(gradeCol) : null } };
+}
+
+/** 점검기는 자율·진로를 한 목록으로 보므로, 이름에 자율·자치·진로가 있는 시트를 모두 고른다. 없으면 첫 시트 */
+export function pickEventSheets(names) {
+  const list = Array.isArray(names) ? names : [];
+  const hit = list.filter((n) => /자율|자치|진로/.test(n));
+  return hit.length ? hit : list.slice(0, 1);
+}
+
+/** 여러 시트 결과 합치기 (이름·날짜가 같은 행사는 하나만) */
+export function mergeEventResults(results) {
+  const events = [];
+  const errors = [];
+  const seen = new Set();
+  let skippedGrade = 0;
+  for (const { sheet, r } of results) {
+    skippedGrade += r.skippedGrade || 0;
+    for (const x of r.errors) errors.push(results.length > 1 ? `[${sheet}] ${x}` : x);
+    for (const e of r.events) {
+      const k = `${e.name}|${e.date}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      events.push(e);
+    }
+  }
+  if (events.length > MAX_EVENTS) { errors.push(`행사는 ${MAX_EVENTS}개까지만 씁니다.`); events.length = MAX_EVENTS; }
+  return { events, errors, skippedGrade };
+}
