@@ -102,19 +102,30 @@ export const eventLabel = (e) => `${e.name}(${e.date})`;
  */
 export function checkEvents(text, events, year) {
   const t = String(text ?? '');
-  const list = (Array.isArray(events) ? events : []).filter((e) => e?.name && e?.date).sort((a, b) => b.name.length - a.name.length);
+  const list = (Array.isArray(events) ? events : []).filter((e) => e?.name && e?.date);
   if (!list.length || !t) return [];
+  // 같은 이름의 행사가 여러 번 있을 수 있음 (예: 학급자치회의를 달마다): 이름마다 날짜 여러 개
+  const datesOf = new Map();
+  for (const e of list) {
+    if (!datesOf.has(e.name)) datesOf.set(e.name, []);
+    if (!datesOf.get(e.name).includes(e.date)) datesOf.get(e.name).push(e.date);
+  }
+  const names = [...datesOf.keys()].sort((a, b) => b.length - a.length);
+  const someDates = (ds) => (ds.length > 3 ? `${ds.slice(0, 3).join(', ')} 외 ${ds.length - 3}개` : ds.join(', '));
   const out = [];
   const covered = []; // 이미 날짜가 붙어 있는 이름 위치
   for (const m of t.matchAll(/\(([^()]{4,40})\)/g)) {
     const canon = canonDate(m[1], year);
     if (!canon) continue;
     const before = t.slice(0, m.index).replace(/\s+$/, '');
-    const byName = list.find((e) => before.endsWith(e.name));
+    const byName = names.find((n) => before.endsWith(n));
     if (byName) {
-      covered.push(before.length - byName.name.length);
-      if (canon !== byName.date) {
-        out.push({ ruleId: 'event-date', level: 'warn', start: m.index + 1, end: m.index + 1 + m[1].length, fix: byName.date, reason: `학교 행사 목록의 '${byName.name}' 날짜는 ${byName.date}` });
+      covered.push(before.length - byName.length);
+      const ds = datesOf.get(byName);
+      if (!ds.includes(canon)) {
+        out.push(ds.length === 1
+          ? { ruleId: 'event-date', level: 'warn', start: m.index + 1, end: m.index + 1 + m[1].length, fix: ds[0], reason: `학교 행사 목록의 '${byName}' 날짜는 ${ds[0]}` }
+          : { ruleId: 'event-date', level: 'warn', start: m.index + 1, end: m.index + 1 + m[1].length, reason: `학교 행사 목록의 '${byName}' 날짜는 ${someDates(ds)} 가운데 하나` });
       }
       continue;
     }
@@ -125,15 +136,18 @@ export function checkEvents(text, events, year) {
       out.push({ ruleId: 'event-unknown', level: 'warn', start: m.index, end: m.index + m[0].length, reason: '학교 행사 목록에 없는 날짜. 행사 이름과 날짜를 확인' });
     }
   }
-  for (const e of list) {
-    let i = t.indexOf(e.name);
+  for (const name of names) {
+    const ds = datesOf.get(name);
+    let i = t.indexOf(name);
     while (i >= 0) {
-      const after = t.slice(i + e.name.length);
-      const inside = list.some((o) => o !== e && o.name.length > e.name.length && o.name.includes(e.name) && t.slice(Math.max(0, i - o.name.length), i + o.name.length).includes(o.name));
+      const after = t.slice(i + name.length);
+      const inside = names.some((o) => o !== name && o.length > name.length && o.includes(name) && t.slice(Math.max(0, i - o.length), i + o.length).includes(o));
       if (!/^\s*\(/.test(after) && !inside && !covered.includes(i)) {
-        out.push({ ruleId: 'event-no-date', level: 'warn', start: i, end: i + e.name.length, fix: eventLabel(e), reason: `행사 이름 뒤에 날짜를 붙임: ${eventLabel(e)}` });
+        out.push(ds.length === 1
+          ? { ruleId: 'event-no-date', level: 'warn', start: i, end: i + name.length, fix: eventLabel({ name, date: ds[0] }), reason: `행사 이름 뒤에 날짜를 붙임: ${eventLabel({ name, date: ds[0] })}` }
+          : { ruleId: 'event-no-date', level: 'warn', start: i, end: i + name.length, reason: `행사 이름 뒤에 날짜를 붙임. 목록의 '${name}' 날짜: ${someDates(ds)}` });
       }
-      i = t.indexOf(e.name, i + e.name.length);
+      i = t.indexOf(name, i + name.length);
     }
   }
   return out;
