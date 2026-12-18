@@ -138,3 +138,4 @@ dialog::backdrop { background: var(--color-overlay); }
     font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--color-text-muted);
   }
 }
+.event-name-input { width: 100%; min-width: 12rem; }

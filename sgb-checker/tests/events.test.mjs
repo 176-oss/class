@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonDate, parseEventList, checkEvents, eventLabel, parseEventSheet, pickEventSheets, mergeEventResults, gradesOfCell } from '../rules/events.js';
+import { canonDate, parseEventList, checkEvents, eventLabel, parseEventSheet, pickEventSheets, mergeEventResults, gradesOfCell, applyEventEdits } from '../rules/events.js';
 import { checkText } from '../rules/check.js';
 
 const ctx = (o = {}) => ({ school: 'mid', area: 'autonomy', subject: '', limitBytes: 1500, names: [], schoolWords: [], schoolYear: 2026, ...o });
@@ -122,3 +122,40 @@ test('pickEventSheets·mergeEventResults: 자율·진로 시트를 모두 골라
   assert.deepEqual(m.errors, ['[자율] 5행: 날짜 없음']);
   assert.equal(m.skippedGrade, 3);
 });
+
+test('applyEventEdits: 고친 행사명 반영, 뺀 것·이름을 비운 것 빼기, 같아진 행사는 하나', () => {
+  const ev = [
+    { name: '가나중 축제', date: '2026.10.20.' },
+    { name: '체육대회', date: '2026.05.14.' },
+    { name: '진로의 날', date: '2026.06.03.' },
+    { name: '진로 탐색의 날', date: '2026.06.03.' },
+    { name: '직업인 특강', date: '2026.07.10.' },
+  ];
+  const edits = new Map([['가나중 축제|2026.10.20.', '  학교   축제 '], ['진로 탐색의 날|2026.06.03.', '진로의 날'], ['직업인 특강|2026.07.10.', '   ']]);
+  const skips = new Set(['체육대회|2026.05.14.']);
+  assert.deepEqual(applyEventEdits(ev, edits, skips), [
+    { name: '학교 축제', date: '2026.10.20.' },
+    { name: '진로의 날', date: '2026.06.03.' },
+  ]);
+  assert.deepEqual(applyEventEdits(ev), ev);
+});
+
+test('checkEvents: 같은 이름의 행사가 여러 번 있으면 그 가운데 한 날짜면 맞음', () => {
+  const ev = parseEventList('학급자치회의\t2026.03.20.\n학급자치회의\t2026.04.17.\n체육대회\t2026.05.14.').events;
+  assert.equal(ev.length, 2 + 1);
+  const run = (t) => checkEvents(t, ev, 2026);
+  assert.deepEqual(run('학급자치회의(2026.03.20.)와 학급자치회의(2026.04.17.)에서 의견을 냄.'), []);
+  const wrong = run('학급자치회의(2026.05.01.)에서 사회를 봄.');
+  assert.equal(wrong.length, 1);
+  assert.equal(wrong[0].ruleId, 'event-date');
+  assert.equal(wrong[0].fix, undefined, '날짜가 여럿이면 하나로 고치지 않음');
+  assert.match(wrong[0].reason, /2026\.03\.20\., 2026\.04\.17\. 가운데 하나/);
+  const noDate = run('학급자치회의에서 사회를 봄.');
+  assert.equal(noDate.length, 1, '날짜 빠짐은 한 번만');
+  assert.equal(noDate[0].ruleId, 'event-no-date');
+  assert.equal(noDate[0].fix, undefined);
+  // 한 번뿐인 행사는 지금처럼 고칠 값
+  assert.equal(run('체육대회에서 응원함.')[0].fix, '체육대회(2026.05.14.)');
+  assert.equal(run('체육대회(2026.05.15.)에서 응원함.')[0].fix, '2026.05.14.');
+});
+
