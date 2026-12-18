@@ -366,7 +366,7 @@ function containsIdentity(text, studentId, studentName) {
 /**
  * 초안 만들기: scrubMemo, buildPrompt, (fake ? fakeGenerate : callGemini), parseResponse, tidyDraft.
  * studentName 은 scrubMemo 확인용으로만 쓰고 요청에 넣지 않는다.
- * @returns {Promise<{ drafts: string[], insufficient: boolean, model: string, thin: boolean }>}
+ * @returns {Promise<{ drafts: string[], insufficient: boolean, model: string, thin: boolean, rich: boolean }>}
  */
 export async function generateDrafts({
   record,
@@ -409,6 +409,7 @@ export async function generateDrafts({
     refs: (Array.isArray(record.refs) ? record.refs : []).map((r) => ({ name: scrubMemo(r?.name || '', people), text: scrubMemo(r?.text || '', people) })),
     refOwn: scrubMemo(record.refOwn || '', people),
     refOthers: scrubMemo(record.refOthers || '', people),
+    rich: settings?.writeMode === 'rich',
   });
 
   // 마지막 확인: 이 학생의 학번과 전체 이름이 요청에 없어야 함
@@ -420,7 +421,8 @@ export async function generateDrafts({
   const parsed = parseResponse(result.text);
   const drafts = parsed.drafts.map(tidyDraft).filter(Boolean).slice(0, n);
   // thin: 재료가 적어 짧게 쓴 초안 (교사가 사실을 꼭 확인)
-  return { drafts, insufficient: parsed.insufficient && !(prompt.thin && drafts.length), model: result.model, thin: !!prompt.thin };
+  // rich: 풍성하게 쓴 초안 (메모에 없는 흔한 학습 장면이 들어 있을 수 있어 교사가 사실을 꼭 확인)
+  return { drafts, insufficient: parsed.insufficient && !((prompt.thin || prompt.rich) && drafts.length), model: result.model, thin: !!prompt.thin, rich: !!prompt.rich };
 }
 
 function peopleOf(roster, record, studentName) {

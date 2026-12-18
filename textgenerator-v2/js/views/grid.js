@@ -2,7 +2,7 @@
 // 학생을 체크하면 오른쪽 패널에서 '특징 -> 초안 -> 수정 -> 표에 순서대로 붙여넣기'를 한다.
 // 맨 위 버튼 하나는 메모를 적어 둔 학생의 초안을 한꺼번에 만든다.
 import { h, clear, icon, debounce } from '../dom.js';
-import { toast, announce, chip, seg, badge, alertBox, emptyState, field, progressBar, openTool, openDialog } from '../ui.js';
+import { toast, announce, chip, seg, badge, alertBox, emptyState, field, progressBar, openTool, openDialog, writeModeField } from '../ui.js';
 import * as store from '../store.js';
 import { AREA_LABELS, STATUS_LABELS, TRAITS_BY_AREA, KIND_LABELS, newCandidate, deriveStatus, recordKey, batchOptions } from '../core/model.js';
 import { byteLength, byteLevel } from '../core/bytes.js';
@@ -1159,6 +1159,7 @@ function detailsBox(picked) {
     h('summary', {}, `세부 설정${changed.length ? ` (${changed.join(' · ')})` : ''}`),
     h('div', { class: 'stack' },
       targetBytesField(),
+      writeModeField({ id: 'gp-writemode', value: store.state.settings.writeMode, onChange: (v) => store.updateSettings({ writeMode: v }) }),
       field('추가 요청 (선택)', h('textarea', { class: 'textarea', id: 'grid-request', rows: '2', value: G.request, placeholder: '예: 리더십을 특히 강조, 문장을 짧게', oninput: (e) => { G.request = e.target.value; } }), '강조점과 문장 모양에만 반영하고, 메모에 없는 사실은 더하지 않습니다.'),
       h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: G.withOwn, onchange: (e) => { G.withOwn = e.target.checked; renderPanel(); } }), '학생 메모도 함께 쓰기'),
       picked ? h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: G.styleOn, onchange: (e) => { G.styleOn = e.target.checked; renderPanel(); } }), `내 스타일 적용 (${picked.summary})`) : null));
