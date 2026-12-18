@@ -462,7 +462,7 @@ function send(prompt, { settings, apiKey, fake, fetchImpl, timeoutMs, signal, fa
  */
 export async function refineDraft({
   record, text, request, studentName = '', roster = [], settings = {}, apiKey, style = null,
-  fake, signal, fetchImpl, timeoutMs, fakeDelayMs,
+  fake, signal, fetchImpl, timeoutMs, fakeDelayMs, rich = false,
 } = {}) {
   if (!record) throw new AiError('unknown', 'record 가 없음');
   const people = peopleOf(roster, record, studentName);
@@ -475,6 +475,9 @@ export async function refineDraft({
     memo: scrubMemo(record.memo, people),
     style: maskStyle(style, people),
     limit: settings?.limits?.[area] ?? DEFAULT_LIMITS.high[area],
+    rich: !!rich, // 일괄 작성의 다시 쓰기에서 '풍성하게 쓰기'를 골랐을 때만
+    length: record.length,
+    targetBytes: record.targetBytes,
   });
   if (containsIdentity(`${prompt.system}\n${prompt.user}`, record.studentId, studentName)) {
     throw new AiError('privacy', '요청에 학번이나 이름이 남아 있어 보내지 않음');
@@ -483,7 +486,7 @@ export async function refineDraft({
   const parsed = parseResponse(result.text);
   const out = parsed.drafts.map(tidyDraft).find(Boolean);
   if (!out) throw new AiError('parse', '다듬은 글이 비어 있음');
-  return { text: out, model: result.model };
+  return { text: out, model: result.model, rich: !!prompt.rich };
 }
 
 /**

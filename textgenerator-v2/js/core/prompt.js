@@ -170,7 +170,9 @@ const EMPHASIS = [
 function systemText({ style = false, refine = false, reached = false, thin = false, thinBare = false, eventNotes = false, refs = false, refOwn = false, refOthers = false, traitsLead = false, rich = false } = {}) {
   const lines = [
     '역할: 한국 중학교·고등학교 교사가 학교생활기록부 문장을 쓰도록 돕는 작성 보조자.',
-    refine
+    refine && rich
+      ? `교사가 준 ${CURRENT_HEAD}을 ${REFINE_MARK}대로 다시 씀. 지금 글과 메모의 사실을 살리고, 재료가 짧으면 그 과목·활동에서 흔한 학습 장면과 태도로 풍성하게 풀어 씀.`
+      : refine
       ? `교사가 준 ${CURRENT_HEAD}을 ${REFINE_MARK}대로 고침. 관찰 메모에 없는 사실은 더하지 않음.`
       : rich
         ? '교사가 준 관찰 메모, 드러낼 모습, 행사, 성취기준을 바탕으로 학교생활기록부 초안을 풍성하게 씀.'
@@ -365,24 +367,30 @@ export function buildPrompt({ area, subject, achievement, achievementReached = f
  * 다듬기 프롬프트. text·request·memo 는 scrubMemo 를 거친 것만 넣는다.
  * 원칙은 초안 만들기와 같고(메모에 없는 사실 더하지 않음), 응답도 같은 JSON {"drafts": ["..."]} 1개.
  */
-export function buildRefinePrompt({ area, subject, text, request, memo, style = null, limit } = {}) {
+export function buildRefinePrompt({ area, subject, text, request, memo, style = null, limit, rich = false, length, targetBytes } = {}) {
   const label = AREA_LABELS[area] || area;
   const maxChars = charsForBytes(limit || DEFAULT_LIMITS.high[area] || 1500);
+  // 풍성하게 다시 쓰기: 지금 글이 짧아도 목표 분량(목표 바이트, 없으면 고른 길이)까지 흔한 학습 장면으로 풀어 씀
+  const richPlan = rich ? lengthPlan({ area, limit, length, memoChars: Infinity, targetBytes }) : null;
   const lines = [];
   lines.push(`[작성할 영역] ${label}${area === 'subject' && subject ? ` (과목: ${subject})` : ''}`);
   lines.push(`[영역 성격] ${AREA_GUIDE[area] || '해당 영역의 특기사항.'}`);
   lines.push(...styleLines(style));
-  lines.push(`[분량] ${maxChars}자를 넘기지 않음.`);
+  lines.push(richPlan
+    ? `[분량] 공백 포함 약 ${richPlan.targetChars}자. ${maxChars}자를 넘기지 않음. 지금 글이 짧아도 이 분량에 가깝게 씀.`
+    : `[분량] ${maxChars}자를 넘기지 않음.`);
   lines.push('[초안 개수] 1개');
   lines.push(CURRENT_HEAD);
   lines.push(stripMemoMarks(text).split(REFINE_MARK).join('').split(CURRENT_HEAD).join(''));
   lines.push(`${REFINE_MARK} ${stripMemoMarks(request).replace(/\s+/g, ' ')}`);
-  lines.push('요청을 따르되 메모와 지금 글에 없는 사실을 더하지 않음. 지금 글에 있는 행사 표기(행사 이름(날짜))는 한 글자도 바꾸거나 빼지 않음.');
+  lines.push(rich
+    ? '[쓰는 방식] 풍성하게: 요청을 따르고, 지금 글과 메모의 사실을 먼저 살림. 남는 분량은 그 과목·활동에서 흔한 학습 장면(자료 조사, 실험이나 탐구, 모둠 토의, 발표, 보고서·활동지 작성 등)과 그때 보인 태도로 채움. 숫자, 횟수, 순위, 책 제목, 대회명, 기관명, 수상, 구체적인 성적은 새로 만들지 않음. 지금 글에 있는 행사 표기(행사 이름(날짜))는 한 글자도 바꾸거나 빼지 않음.'
+    : '요청을 따르되 메모와 지금 글에 없는 사실을 더하지 않음. 지금 글에 있는 행사 표기(행사 이름(날짜))는 한 글자도 바꾸거나 빼지 않음.');
   lines.push('[교사 메모]');
   lines.push(MEMO_OPEN);
   lines.push(stripMemoMarks(memo));
   lines.push(MEMO_CLOSE);
-  return { system: systemText({ style: hasStyle(style), refine: true }), user: lines.join('\n') };
+  return { system: systemText({ style: hasStyle(style), refine: true, rich: !!rich }), user: lines.join('\n'), rich: !!rich };
 }
 
 /** 다듬기 프롬프트에서 [지금 글]과 요청 꺼내기 (가짜 AI용). 다듬기 프롬프트가 아니면 null */
