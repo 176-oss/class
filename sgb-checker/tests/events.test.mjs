@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonDate, parseEventList, checkEvents, eventLabel } from '../rules/events.js';
+import { canonDate, parseEventList, checkEvents, eventLabel, parseEventSheet, pickEventSheets, mergeEventResults, gradesOfCell } from '../rules/events.js';
 import { checkText } from '../rules/check.js';
 
 const ctx = (o = {}) => ({ school: 'mid', area: 'autonomy', subject: '', limitBytes: 1500, names: [], schoolWords: [], schoolYear: 2026, ...o });
@@ -78,4 +78,47 @@ test('뒤죽박죽 날짜도 기재요령 꼴로 (연도 없음, 두 자리 연�
   assert.deepEqual(r.events.map((e) => e.date), ['2026.03.15.', '2026.05.14.-2026.05.15.', '2026.06.03.', '2026.04.21.', '2026.05.14.-2026.05.15.']);
   assert.equal(r.events[4].name, '3학년 진로캠프');
   assert.equal(r.errors.length, 0);
+});
+
+test('parseEventSheet: 학교 안내 시트의 날짜·활동내용 머리글을 찾아 읽음 (병합 날짜, 합계, 학년)', () => {
+  const rows = [
+    ['2026 자율·자치활동 안내'],
+    [],
+    ['번호', '날짜', '학년', '활동내용', '시간', '메모'],
+    ['1', '3/4', '1~3', '입학식 및 시업식', '1', '강당'],
+    ['2', '', '1', '신입생 오리엔테이션', '2', ''],
+    ['3', '2026.5.14~15', '2,3', '체육대회', '6', ''],
+    ['4', '6월 3일(수)', '3', '진로의 날', '4', ''],
+    ['', '', '', '합계', '13', ''],
+  ];
+  const all = parseEventSheet(rows, { year: 2026 });
+  assert.deepEqual(all.columns, { header: 3, date: 'B', name: 'D', grade: 'C' });
+  assert.deepEqual(all.events, [
+    { name: '입학식 및 시업식', date: '2026.03.04.' },
+    { name: '신입생 오리엔테이션', date: '2026.03.04.' },
+    { name: '체육대회', date: '2026.05.14.-2026.05.15.' },
+    { name: '진로의 날', date: '2026.06.03.' },
+  ]);
+  assert.deepEqual(all.errors, []);
+  const g1 = parseEventSheet(rows, { year: 2026, grade: 1 });
+  assert.deepEqual(g1.events.map((e) => e.name), ['입학식 및 시업식', '신입생 오리엔테이션']);
+  assert.equal(g1.skippedGrade, 2);
+  // 머리글이 없으면 두 칸 목록으로
+  const plain = parseEventSheet([['과학의 날', '2026-4-21']], { year: 2026 });
+  assert.equal(plain.columns, null);
+  assert.deepEqual(plain.events, [{ name: '과학의 날', date: '2026.04.21.' }]);
+  assert.deepEqual(gradesOfCell('1~3학년'), [1, 2, 3]);
+});
+
+test('pickEventSheets·mergeEventResults: 자율·진로 시트를 모두 골라 한 목록으로 (같은 행사는 하나)', () => {
+  assert.deepEqual(pickEventSheets(['표지', '자율·자치', '동아리', '진로']), ['자율·자치', '진로']);
+  assert.deepEqual(pickEventSheets(['Sheet1', 'Sheet2']), ['Sheet1']);
+  assert.deepEqual(pickEventSheets([]), []);
+  const m = mergeEventResults([
+    { sheet: '자율', r: { events: [{ name: '체육대회', date: '2026.05.14.' }], errors: ['5행: 날짜 없음'], skippedGrade: 1 } },
+    { sheet: '진로', r: { events: [{ name: '체육대회', date: '2026.05.14.' }, { name: '진로의 날', date: '2026.06.03.' }], errors: [], skippedGrade: 2 } },
+  ]);
+  assert.deepEqual(m.events.map((e) => e.name), ['체육대회', '진로의 날']);
+  assert.deepEqual(m.errors, ['[자율] 5행: 날짜 없음']);
+  assert.equal(m.skippedGrade, 3);
 });
