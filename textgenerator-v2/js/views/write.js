@@ -2,7 +2,7 @@
 import { h, clear, icon, focusEl, debounce } from '../dom.js';
 import {
   toast, announce, openDialog, seg, chip, byteBar, badge, alertBox, emptyState, field,
-  progressBar, LEVEL_TEXT, formatDateTime,
+  progressBar, LEVEL_TEXT, formatDateTime, writeModeField,
 } from '../ui.js';
 import * as store from '../store.js';
 import { STATUS_LABELS, LENGTH_LABELS, TRAITS_BY_AREA, KIND_LABELS, deriveStatus, newCandidate, normalizeCandidates, batchOptions } from '../core/model.js';
@@ -372,7 +372,8 @@ function memoStep(rec) {
     field('메모', memo, '학생 이름과 학번은 AI로 보내지 않습니다. 메모 속 명단 이름은 보내기 전에 지웁니다.'),
     h('div', { class: 'field' }, h('span', { class: 'label', id: 'traits-label' }, '드러낼 모습 (여러 개 고를 수 있음)'), traitBox),
     h('div', { class: 'field' }, h('span', { class: 'label', id: 'length-label' }, '목표 분량'), lengthSeg,
-      h('p', { class: 'hint' }, `한도 ${store.limitOf(a.area)} byte 기준. 메모가 짧으면 분량을 줄여 만듭니다.`)),
+      h('p', { class: 'hint' }, `한도 ${store.limitOf(a.area)} byte 기준.${store.state.settings.writeMode === 'rich' ? '' : ' 메모가 짧으면 분량을 줄여 만듭니다.'}`)),
+    writeModeField({ id: 'write-mode', value: store.state.settings.writeMode, onChange: (v) => store.updateSettings({ writeMode: v }) }),
   ];
   if (a.area === 'subject') {
     const c = cls();

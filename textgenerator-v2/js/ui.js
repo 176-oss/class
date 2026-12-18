@@ -297,3 +297,20 @@ export function openTool(name, url) {
   try { if (w.location.href === 'about:blank') w.location.href = url; else w.focus(); } catch { w.location.href = url; }
   return true;
 }
+
+// ---------- 초안 쓰는 방식 (설정 writeMode) ----------
+export const WRITE_MODES = [['fact', '사실만 쓰기'], ['rich', '풍성하게 쓰기']];
+const WRITE_MODE_HINTS = {
+  fact: '메모·행사·성취기준에 있는 사실만 씁니다. 메모가 짧으면 글도 짧아집니다.',
+  rich: '메모나 특징이 짧아도 그 과목·활동에서 흔한 학습 장면(실험, 토의, 발표, 보고서 작성 등)으로 풀어 목표 분량까지 씁니다. 학생이 실제로 하지 않은 장면이 들어갈 수 있으니, 최종본으로 옮기기 전에 사실과 맞는지 꼭 확인하세요. 숫자, 수상, 책·기관 이름은 지어내지 않습니다.',
+};
+/** 사실만 / 풍성하게 고르기. value: 'fact' | 'rich' */
+export function writeModeField({ id, value, onChange }) {
+  const cur = value === 'rich' ? 'rich' : 'fact';
+  const hint = h('div', { id: `${id}-hint` });
+  const paint = (v) => clear(hint, v === 'rich' ? alertBox('warn', WRITE_MODE_HINTS.rich) : h('p', { class: 'hint' }, WRITE_MODE_HINTS.fact));
+  paint(cur);
+  return h('div', { class: 'field' }, h('span', { class: 'label', id }, '쓰는 방식'),
+    seg({ labelledby: id, options: WRITE_MODES, value: cur, onChange: (v) => { paint(v); onChange(v); } }),
+    hint);
+}

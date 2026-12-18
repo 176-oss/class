@@ -85,6 +85,7 @@ export function defaultSettings(now = new Date()) {
     keyStorage: 'local',
     devFakeAI: false,
     aiCheck: false, // 작성 표의 AI 점검 켜기
+    writeMode: 'fact', // 초안 쓰는 방식: 'fact' 메모에 있는 사실만 | 'rich' 풍성하게 (흔한 학습 장면으로 풀어 목표 분량까지)
     publicPC: false,
     updatedAt: null,
   };

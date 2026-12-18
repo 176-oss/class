@@ -85,6 +85,7 @@ test('generateDrafts: 요청 본문에 명단 30명의 이름과 학번이 하�
     insufficient: false,
     model: settings.models[0],
     thin: false,
+    rich: false,
   });
 });
 

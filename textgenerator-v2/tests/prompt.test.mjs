@@ -309,3 +309,31 @@ test('buildPrompt: 도달한 성취기준이 있어도 메모가 없으면 드�
   assert.match(rich.user, /메모 속 사실로 뒷받침될 때 반영/);
   assert.ok(!rich.system.includes('직접 본 모습'));
 });
+
+test('buildPrompt: 풍성하게 쓰기는 메모가 짧아도 목표 분량까지, 흔한 학습 장면으로 풀어 씀', () => {
+  const base = { area: 'subject', subject: '과학', memo: '', traits: ['탐구력', '협업'], targetBytes: 900, limit: 1500, count: 1 };
+  const fact = buildPrompt(base);
+  const rich = buildPrompt({ ...base, rich: true });
+  assert.equal(rich.rich, true);
+  assert.equal(rich.thin, false);
+  assert.equal(Number(rich.user.match(/약 (\d+)자/)[1]), Math.floor(900 / 2.6), '목표 바이트대로');
+  assert.ok(Number(fact.user.match(/약 (\d+)자/)[1]) < Number(rich.user.match(/약 (\d+)자/)[1]), '사실만 쓰기보다 길게');
+  assert.match(rich.system, /흔히 하는 학습 장면/);
+  assert.match(rich.system, /숫자, 횟수, 순위, 책 제목, 대회명/);
+  assert.ok(!rich.system.includes('근거 없는 문장은 쓰지 않음'));
+  assert.ok(!rich.system.includes('메모에 있는 행동만 씀'));
+  assert.ok(!rich.system.includes(INSUFFICIENT_TEXT), '내용 부족으로 멈추지 않음');
+  assert.match(rich.system, /관찰자 시점/);
+  assert.match(rich.user, /\[쓰는 방식\] 풍성하게/);
+  assert.ok(!rich.user.includes('[재료가 적음]'));
+  // 길이 고르기(목표 바이트 없음)도 메모 길이로 줄이지 않음
+  const r2 = buildPrompt({ area: 'behavior', memo: '성실함', length: 'standard', limit: 900, count: 1, rich: true });
+  assert.ok(Number(r2.user.match(/약 (\d+)자/)[1]) > 60, r2.user.match(/약 (\d+)자/)[0]);
+  // 재료가 하나도 없으면 풍성하게도 쓰지 않음 (지금처럼 내용 부족)
+  const none = buildPrompt({ area: 'behavior', memo: '', limit: 900, count: 1, rich: true });
+  assert.equal(none.rich, false);
+  assert.ok(none.system.includes(INSUFFICIENT_TEXT));
+  // 기본은 사실만 쓰기 그대로
+  assert.match(fact.system, /근거 없는 문장은 쓰지 않음/);
+  assert.equal(fact.rich, false);
+});
