@@ -337,3 +337,24 @@ test('buildPrompt: 풍성하게 쓰기는 메모가 짧아도 목표 분량까�
   assert.match(fact.system, /근거 없는 문장은 쓰지 않음/);
   assert.equal(fact.rich, false);
 });
+
+test('buildRefinePrompt: 풍성하게 다시 쓰기는 목표 분량까지 흔한 학습 장면으로, 기본은 그대로', () => {
+  const base = { area: 'subject', subject: '과학', text: '실험에 참여함.', request: '다르게', memo: '', limit: 1500 };
+  const fact = buildRefinePrompt(base);
+  assert.match(fact.user, /메모와 지금 글에 없는 사실을 더하지 않음/);
+  assert.match(fact.system, /관찰 메모에 없는 사실은 더하지 않음/);
+  assert.ok(!fact.rich);
+  const rich = buildRefinePrompt({ ...base, rich: true, targetBytes: 900 });
+  assert.equal(rich.rich, true);
+  assert.match(rich.user, new RegExp(`약 ${Math.floor(900 / 2.6)}자`));
+  assert.match(rich.user, /\[쓰는 방식\] 풍성하게/);
+  assert.match(rich.user, /행사 표기\(행사 이름\(날짜\)\)는 한 글자도 바꾸거나 빼지 않음/);
+  assert.match(rich.user, /수상, 구체적인 성적은 새로 만들지 않음/);
+  assert.ok(!rich.user.includes('메모와 지금 글에 없는 사실을 더하지 않음'));
+  assert.ok(!rich.system.includes('관찰 메모에 없는 사실은 더하지 않음'));
+  assert.match(rich.system, /흔히 하는 학습 장면/);
+  assert.deepEqual(extractRefine(rich.user), { text: '실험에 참여함.', request: '다르게' });
+  // 목표 바이트가 없으면 고른 길이(표준)로
+  const r2 = buildRefinePrompt({ ...base, rich: true, length: 'standard' });
+  assert.match(r2.user, /공백 포함 약 \d+자/);
+});

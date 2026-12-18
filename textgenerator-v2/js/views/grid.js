@@ -921,7 +921,7 @@ function startJob({ ids, label, makeRecord, onText, rewrite = null }) {
         // 지금 글을 토대로 다시 쓰기: 원칙은 초안과 같고 메모에 없는 사실은 더하지 않는다
         const src = rewrite(rec, row);
         if (!src?.text?.trim()) { G.short.add(rid); job.short += 1; return 'skipped'; }
-        const out = await refineDraft({ record: makeRecord(rec, row), text: src.text, request: src.request, studentName: st?.name || '', roster, settings, apiKey: store.getApiKey(), style: styleFor(rec), fake: ctx.isFakeAI() });
+        const out = await refineDraft({ record: makeRecord(rec, row), text: src.text, request: src.request, studentName: st?.name || '', roster, settings, apiKey: store.getApiKey(), style: styleFor(rec), fake: ctx.isFakeAI(), rich: !!src.rich });
         onText(rid, out.text.trim());
         return undefined;
       }
@@ -1935,7 +1935,8 @@ function rewriteSource(r) {
   if (String(l.final || '').trim()) return { text: l.final, fromFinal: true };
   return { text: l.draft || '', fromFinal: false };
 }
-function rewriteRecord(rec, row) { return { ...rec, memo: memoFor(rec, row, G.common, G.withOwn) }; }
+function rewriteRecord(rec, row) { return { ...rec, memo: memoFor(rec, row, G.common, G.withOwn), targetBytes: targetBytesOf() }; }
+const rewriteRich = () => store.state.settings.writeMode === 'rich';
 function takeRewrite(rid, text, fromFinal) {
   const cur = store.state.records.get(rid);
   G.prevDraft.set(rid, (G.generated.has(rid) ? cur?.draft : '') || '');
@@ -1954,7 +1955,7 @@ async function rewriteOne(r, text, request) {
   try {
     const rec = store.state.records.get(id) || r.rec;
     const st = store.getStudent(rec.studentId);
-    const out = await refineDraft({ record: rewriteRecord(rec, r), text, request: String(request || '').trim() || REWRITE_DEFAULT, studentName: st?.name || '', roster: rosterAll(), settings: store.state.settings, apiKey: store.getApiKey(), style: styleFor(rec), fake: ctx.isFakeAI() });
+    const out = await refineDraft({ record: rewriteRecord(rec, r), text, request: String(request || '').trim() || REWRITE_DEFAULT, studentName: st?.name || '', roster: rosterAll(), settings: store.state.settings, apiKey: store.getApiKey(), style: styleFor(rec), fake: ctx.isFakeAI(), rich: rewriteRich() });
     G.prevDraft.set(id, text);
     store.updateRecord(id, { draft: out.text.trim() });
     toast(`${r.student.name} 글을 다시 썼습니다. [이전 글]로 되돌릴 수 있습니다.`);
@@ -1972,11 +1973,12 @@ function rewriteSelected() {
   const sel = selectedRows().filter((r) => statusOf(r.rec) !== 'done' && rewriteSource(r).text.trim());
   if (!sel.length) { toast('다시 쓸 글이 있는 학생이 없습니다'); return; }
   const request = G.rwReq.trim() || REWRITE_DEFAULT;
+  const rich = rewriteRich();
   const src = new Map(sel.map((r) => [r.rec.id, rewriteSource(r)]));
   startJob({
     ids: sel.map((r) => r.rec.id), label: '지금 글로 다시 쓰기',
     makeRecord: (rec, row) => rewriteRecord(rec, row),
-    rewrite: (rec) => ({ text: src.get(rec.id)?.text || '', request }),
+    rewrite: (rec) => ({ text: src.get(rec.id)?.text || '', request, rich }),
     onText: (rid, text) => { takeRewrite(rid, text, !!src.get(rid)?.fromFinal); if (G.panel) renderPanel(); },
   });
 }
@@ -1986,7 +1988,9 @@ function rewriteSection(sel) {
   const shownHere = sel.filter((r) => G.rewrite.has(r.rec.id));
   return h('section', { class: 'stack', 'aria-labelledby': 'gp-rw' },
     h('h3', { class: 'section-title', id: 'gp-rw' }, `지금 글로 다시 쓰기${withText.length ? ` (${withText.length}명)` : ''}`),
-    h('p', { class: 'hint' }, '이미 써 둔 최종본이 마음에 들지 않을 때, 그 글을 토대로 AI가 다시 씁니다. 글에 있는 사실과 메모만 쓰고 새 사실은 더하지 않으며, 행사 표기는 그대로 둡니다. 다시 쓴 글은 초안으로 나오고, 확인한 뒤 [붙여넣기]하면 최종본을 바꿉니다.'),
+    h('p', { class: 'hint' }, `이미 써 둔 최종본이 마음에 들지 않을 때, 그 글을 토대로 AI가 다시 씁니다. ${rewriteRich() ? `풍성하게 쓰기: 글과 메모가 짧아도 목표 ${targetBytesOf()}바이트에 가깝게, 그 과목·활동의 흔한 학습 장면으로 풀어 씁니다.` : '글에 있는 사실과 메모만 쓰고 새 사실은 더하지 않습니다.'} 행사 표기는 그대로 둡니다. 다시 쓴 글은 초안으로 나오고, 확인한 뒤 [붙여넣기]하면 최종본을 바꿉니다.`),
+    writeModeField({ id: 'gp-rw-writemode', value: store.state.settings.writeMode, onChange: (v) => { store.updateSettings({ writeMode: v }); renderPanel(); document.querySelector(`[aria-labelledby=gp-rw-writemode] [data-value=${v}]`)?.focus(); } }),
+    rewriteRich() ? targetBytesField() : null,
     h('div', { class: 'row', role: 'group', 'aria-label': '다시 쓰기 빠른 요청' },
       REWRITE_CHIPS.map(([t, req]) => chip(t, G.rwReq === req, (on) => { G.rwReq = on ? req : ''; renderPanel(); }))),
     field('요청 (선택)', reqIn),
