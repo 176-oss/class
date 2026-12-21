@@ -1,14 +1,19 @@
 // 설정: 학교급 기본값, 영역별 한도, 학교 이름·별칭·축제명, 금지 목록 보기, AI 사용·키·모델.
 import { h } from './dom.js';
-import { S, settings, saveSettings, keys, recheck, schoolYear } from './state.js';
+import { S, settings, saveSettings, keys, recheck, schoolYear, modelCheck, saveModelCheck } from './state.js';
 import { areasFor } from '../rules/areas.js';
 import { FORBIDDEN } from '../rules/check.js';
 import { maskKey } from '../shared/key-store.js';
-import { validModel, DEFAULT_MODELS } from './ai.js';
+import { validModel, DEFAULT_MODELS, probeModels } from './ai.js';
 import { announce, confirmBox } from './ui.js';
 
 let keyFormOpen = false;
 let keyNote = '';
+
+// 모델 확인: 작성 도우미와 같은 방법, 결과는 함께 쓰는 자리에 (같은 키면 작성 도우미에서 확인한 결과도 보임)
+let checking = false;
+let checkError = '';
+const MODEL_STATUS = { ok: '쓸 수 있음', paid: '결제 필요 (무료 키로는 못 씀, 자동 고르기에서 뺌)', limited: '오늘 한도를 다 씀', busy: '혼잡해서 확인 못 함', error: '확인 못 함' };
 
 export function renderSettings({ render }) {
   const save = (msg) => { saveSettings(); if (S.items.length) recheck(); render(); if (msg) announce(msg); };
@@ -94,6 +99,7 @@ function aiSection(save, render) {
           keyFormOpen ? h('button', { type: 'button', class: 'btn', onclick: () => { keyFormOpen = false; render(); } }, '취소') : null)) : null),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'models-auto', checked: settings.modelsAuto, onchange: (e) => { settings.modelsAuto = e.target.checked; save(settings.modelsAuto ? '모델을 자동으로 고릅니다.' : '아래 모델 목록을 씁니다.'); } }),
       '모델 자동 고르기 (작성 도우미처럼 내 키로 쓸 수 있는 모델을 많이 쓸 수 있는 순서(lite 먼저)로 씀)'),
+    modelCheckBox(render),
     h('div', { class: 'field' }, h('label', { for: 'models' }, settings.modelsAuto ? '모델 (자동 고르기가 켜져 있으면 모델 목록을 받지 못했을 때만 씀)' : '모델 (한 줄에 하나, 위에서부터 쓰고 한도 초과·혼잡이면 다음 모델)'),
       h('textarea', { id: 'models', value: settings.models.join('\n'), onchange: (e) => {
         const m = e.target.value.split('\n').map((s) => s.trim()).filter(validModel).slice(0, 8);
@@ -102,4 +108,32 @@ function aiSection(save, render) {
       } })),
     h('details', null, h('summary', '개발용'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: settings.fakeAi, onchange: (e) => { settings.fakeAi = e.target.checked; save(settings.fakeAi ? '가짜 AI를 켰습니다. 실제로 호출하지 않습니다.' : '가짜 AI를 껐습니다.'); } }), '가짜 AI (실제 호출 없이 시험)')));
+}
+
+function modelCheckBox(render) {
+  const k = keys.read();
+  const check = k ? modelCheck(k.key) : null;
+  const n = (st) => (check?.results || []).filter((r) => r.status === st).length;
+  async function run() {
+    if (!k || checking) return;
+    checking = true; checkError = ''; render();
+    try {
+      const r = await probeModels({ apiKey: k.key });
+      if (!saveModelCheck(r, k.key)) checkError = '확인했지만 이 브라우저에 저장하지 못했습니다.';
+      announce(`모델 확인: 쓸 수 있음 ${r.results.filter((x) => x.status !== 'paid' && x.status !== 'error').length}개, 결제 필요 ${r.results.filter((x) => x.status === 'paid').length}개`);
+    } catch (e) {
+      checkError = e?.kind === 'key' ? 'API 키가 맞지 않습니다. 키를 다시 확인해 주세요.' : (e?.message || '모델을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.');
+    }
+    checking = false; render();
+  }
+  const line = checking ? '내 키로 쓸 수 있는 모델을 확인하는 중입니다… (모델마다 아주 짧은 시험 요청 한 번, 학생 글은 보내지 않음)'
+    : check ? `${new Date(check.at).toLocaleDateString('ko-KR')}에 확인: 쓸 수 있음 ${n('ok') + n('limited') + n('busy')}개${n('paid') ? `, 결제 필요 ${n('paid')}개(자동 고르기에서 뺌)` : ''}. 작성 도우미와 함께 씁니다.`
+      : !k ? 'API 키를 넣으면 내 키로 쓸 수 있는 모델을 확인할 수 있습니다.'
+        : '아직 확인하지 않았습니다. 작성 도우미에서 [모델 확인]을 했거나 여기서 누르면, 결제가 필요한 모델을 자동 고르기에서 뺍니다.';
+  return h('div', { class: 'stack', id: 'model-check' },
+    h('div', { class: 'row' },
+      h('p', { class: checkError ? 'alert alert-danger' : 'muted', role: 'status' }, checkError || line),
+      h('button', { type: 'button', class: 'btn btn-sm', disabled: !k || checking, onclick: run }, checking ? '확인 중' : check ? '다시 확인' : '모델 확인')),
+    check?.results?.length ? h('details', null, h('summary', '확인한 모델 보기'),
+      h('ul', null, check.results.map((r) => h('li', null, h('code', r.model), ` - ${MODEL_STATUS[r.status] || r.status}`)))) : null);
 }

@@ -7,6 +7,10 @@ import { maskExample, buildStyleSummaryPrompt, parseStyleRules } from './style.j
 import { fakeGenerate } from './fake-ai.js';
 import { buildCheckPrompt, parseCheckResponse, toCheckIssues, fakeCheck } from './ai-check.js';
 import { DEFAULT_MODELS, DEFAULT_LIMITS } from './model.js';
+import { AUTO_TRY, rankTextModels, errorKind, paidModels, PROBE_PROMPT, probeWith } from './gemini-models.js';
+
+// 모델 고르기는 점검기와 함께 쓰는 gemini-models.js 에 있다
+export { AUTO_TRY, modelVersion, rankTextModels, paidModels, defaultPick, MODEL_CHECK_KEY, saveSharedCheck, readSharedCheck } from './gemini-models.js';
 
 export { AiError, AI_USER_MESSAGES } from './ai-error.js';
 
@@ -39,24 +43,8 @@ export function buildRequest({ model, apiKey, prompt, temperature = 0.7 }) {
 
 /** HTTP 상태와 본문으로 오류 분류 */
 export function classifyError(status, bodyText) {
-  const body = String(bodyText ?? '');
-  const short = body.slice(0, 300);
-  const msg = `Gemini HTTP ${status}: ${short}`;
-  const extra = { status };
-  if (status === 400 && /api[\s_-]?key/i.test(body)) return new AiError('key', msg, extra);
-  if (status === 401 || status === 403) return new AiError('key', msg, extra);
-  if (status === 404) return new AiError('model', msg, extra);
-  if (status === 429) {
-    // 무료 키에 한도가 0인 모델 (결제해야 쓸 수 있음)
-    if (/limit:\s*0(?![\d.])/i.test(body)) return new AiError('paid', msg, extra);
-    if (/perday|per day|daily/i.test(body)) return new AiError('quota-day', msg, extra);
-    return new AiError('quota-minute', msg, extra);
-  }
-  if (status === 500 || status === 502 || status === 503 || status === 504 || /overloaded|UNAVAILABLE/i.test(body)) {
-    return new AiError('busy', msg, extra);
-  }
-  if (status === 400 && /model|not found|not supported/i.test(body)) return new AiError('model', msg, extra);
-  return new AiError('unknown', msg, extra);
+  const short = String(bodyText ?? '').slice(0, 300);
+  return new AiError(errorKind(status, bodyText), `Gemini HTTP ${status}: ${short}`, { status });
 }
 
 /** 성공 응답 JSON 에서 글 꺼내기 */
@@ -129,10 +117,6 @@ async function callOnce({ model, apiKey, prompt, fetchImpl, timeoutMs, signal })
 
 const LIST_TTL_MS = 10 * 60 * 1000;
 const AUTO_MODEL_COUNT = 3;
-// 글을 쓰지 않는 모델 (음성, 그림, 실시간, 임베딩, 화면 조작 등)
-const SKIP_MODEL = /(tts|image|imagen|veo|live|audio|embedding|computer|native|robotics|learnlm|aqa|transcribe|translate|decision)/i;
-/** 자동 모드에서 한 번에 차례로 시도할 모델 수 */
-export const AUTO_TRY = 6;
 let listCache = { key: '', at: 0, names: null };
 let modelsListener = null;
 
@@ -177,72 +161,22 @@ export async function listModels({ apiKey, fetchImpl = globalThis.fetch, timeout
   return names;
 }
 
-/** 모델 이름의 버전 숫자 (gemini-4-hydrogen -> 4, gemini-3.1-flash-lite -> 3.1, gemini-flash-latest -> 0) */
-export function modelVersion(name) {
-  const v = String(name ?? '').match(/^gemini-(\d+(?:\.\d+)?)/);
-  return v ? parseFloat(v[1]) : 0;
-}
-
-// 종류 순서: lite(무료 하루 한도가 가장 큼) -> flash -> 이름 모를 새 모델 -> pro(무료 키로는 대개 못 씀)
-const tierOf = (n) => (/lite/.test(n) ? 0 : /flash/.test(n) ? 1 : /pro/.test(n) ? 3 : 2);
-const unstable = (n) => (/(preview|-exp|experimental)/.test(n) ? 1 : 0);
-
-/**
- * 글쓰기에 쓸 수 있는 Gemini 모델을 많이 쓸 수 있는 순서로.
- * 종류가 먼저 (lite -> flash -> 새 이름 -> pro), 같은 종류면 정식판 먼저, 그다음 높은 버전 먼저.
- * 버전이 없는 -latest 별칭은 맨 뒤 (다른 모델이 모두 막혔을 때 이어 쓰는 용도).
- */
-export function rankTextModels(names) {
-  return [...new Set(names)]
-    .filter((n) => /^gemini-/.test(n) && !SKIP_MODEL.test(n))
-    .sort((a, b) => ((modelVersion(a) ? 0 : 1) - (modelVersion(b) ? 0 : 1))
-      || (tierOf(a) - tierOf(b))
-      || (unstable(a) - unstable(b))
-      || (modelVersion(b) - modelVersion(a))
-      || b.localeCompare(a));
-}
-
 /** 자동 목록 (많이 쓸 수 있는 순서): 내 키로 쓸 수 있는 모델을 받아 앞에서 AUTO_TRY 개 */
 export async function latestModels({ apiKey, fetchImpl = globalThis.fetch, signal, skip = [] } = {}) {
   const no = new Set((Array.isArray(skip) ? skip : []).map(cleanModelName));
   return rankTextModels(await availableModels({ apiKey, fetchImpl, signal })).filter((m) => !no.has(m)).slice(0, AUTO_TRY);
 }
 
-/** 모델 확인 결과에서 '결제 필요'로 나온 모델 (자동 모드에서 건너뜀) */
-export const paidModels = (check) => (Array.isArray(check?.results) ? check.results : []).filter((r) => r.status === 'paid').map((r) => r.model);
-
-const PROBE_PROMPT = { system: '아주 짧게 JSON 으로 답함.', user: '{"ok":true} 를 그대로 답함.' };
-const PROBE_STATUS = { paid: 'paid', 'quota-day': 'limited', 'quota-minute': 'limited', busy: 'busy', timeout: 'busy', parse: 'ok', blocked: 'ok' };
-
 /**
- * 내 키로 쓸 수 있는 모델 확인: 목록을 쓰는 순서(rankTextModels)로 받아 앞에서 max 개에 아주 짧은 시험 요청을 보낸다 (학생 정보 없음).
- * status: ok(쓸 수 있음) | paid(무료 키로는 못 씀) | limited(오늘·지금 한도를 다 씀) | busy(혼잡·시간초과) | error. 없어진 모델(404)은 뺀다.
- * 키가 틀리면 AiError('key') 를 던진다. 반환 { at, results: [{ model, status }] } (쓰는 순서)
+ * 내 키로 쓸 수 있는 모델 확인 (gemini-models.js probeWith): 목록을 쓰는 순서로 받아 앞에서 max 개에 아주 짧은 시험 요청 (학생 정보 없음).
+ * 반환 { at, results: [{ model, status }], listed }. 키가 틀리면 AiError('key')
  */
-export async function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 12, concurrency = 4, timeoutMs = 20000, signal, now = Date.now } = {}) {
-  const listed = rankTextModels(await listModels({ apiKey, fetchImpl, signal }));
-  const names = listed.slice(0, max);
-  const out = new Array(names.length);
-  let next = 0;
-  let keyError = null;
-  const worker = async () => {
-    while (next < names.length && !keyError) {
-      const i = next++;
-      const model = names[i];
-      try {
-        await callOnce({ model, apiKey, prompt: PROBE_PROMPT, fetchImpl, timeoutMs, signal });
-        out[i] = { model, status: 'ok' };
-      } catch (err) {
-        const kind = err?.kind || 'unknown';
-        if (kind === 'key') { keyError = err; return; }
-        if (kind === 'aborted') throw err;
-        out[i] = kind === 'model' ? null : { model, status: PROBE_STATUS[kind] || 'error' };
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, names.length) }, worker));
-  if (keyError) throw keyError;
-  return { at: now(), results: out.filter(Boolean), listed };
+export function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 12, concurrency = 4, timeoutMs = 20000, signal, now = Date.now } = {}) {
+  return probeWith({
+    list: () => listModels({ apiKey, fetchImpl, signal }),
+    call: (model) => callOnce({ model, apiKey, prompt: PROBE_PROMPT, fetchImpl, timeoutMs, signal }),
+    max, concurrency, now,
+  });
 }
 
 /** 확인한 뒤에 새로 나온 글쓰기 모델 (지금 목록 names 가운데 지난 확인 때 없던 것, 쓰는 순서). 확인한 적 없으면 [] */
@@ -267,7 +201,6 @@ export function modelChoices(results, current) {
 }
 
 /** 처음 고를 모델: 확인 결과 가운데 쓸 수 있는 것(ok, 한도만 찬 것, 혼잡) 쓰는 순서 */
-export const defaultPick = (results) => (Array.isArray(results) ? results : []).filter((r) => ['ok', 'limited', 'busy'].includes(r.status)).map((r) => r.model);
 
 /** 지금 목록에서 없어진 모델을 빼고, 쓸 수 있는 모델로 채운 새 목록 */
 export function repairModels(current, available) {

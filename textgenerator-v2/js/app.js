@@ -15,7 +15,7 @@ import { neisView } from './views/neis.js';
 import { backupView } from './views/backup.js';
 import { settingsView } from './views/settings.js';
 import { startExtensionWatch } from './ext-version.js';
-import { onModelsRepaired } from './core/gemini.js';
+import { onModelsRepaired, readSharedCheck, saveSharedCheck } from './core/gemini.js';
 
 const ROUTES = [
   { name: 'roster', label: '명단', icon: 'users', view: rosterView },
@@ -377,8 +377,20 @@ function syncLocalFor(mode) {
   };
 }
 
+// 모델 확인 결과를 점검기와 함께 쓴다 (같은 키일 때). 더 새로운 쪽을 따른다
+function shareModelCheck() {
+  const key = store.getApiKey();
+  if (!key) return;
+  let shared = null;
+  try { shared = readSharedCheck(localStorage, key); } catch { return; }
+  const mine = store.state.settings.modelCheck;
+  if (shared && (!mine || shared.at > mine.at)) store.updateSettings({ modelCheck: shared });
+  else if (mine && (!shared || mine.at > shared.at)) { try { saveSharedCheck(localStorage, mine, key); } catch { /* 넘어감 */ } }
+}
+
 async function start() {
   await store.init();
+  shareModelCheck();
   document.getElementById('boot-msg')?.remove();
   drive.setTokenMode(store.state.settings.publicPC ? 'session' : 'local');
   sync = createSync({ drive, local: syncLocalFor(fakeDrive ? 'fake' : 'real'), isOnline: () => navigator.onLine !== false, choose: chooseFirstSync });

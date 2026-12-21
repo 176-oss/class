@@ -1,4 +1,5 @@
 // 화면 상태와 계산. 학생 글은 메모리에만 둔다 (페이지를 닫으면 사라짐). 설정만 localStorage에.
+import { readSharedCheck, saveSharedCheck, paidModels } from '../shared/gemini-models.js';
 import { checkText, checkClass } from '../rules/check.js';
 import { byteLimit, areaById } from '../rules/areas.js';
 import { DEFAULT_MODELS, validModel } from './ai.js';
@@ -9,6 +10,12 @@ const SETTINGS_KEY = 'sgb-checker:settings';
 const ls = (() => { try { return window.localStorage; } catch { return null; } })();
 
 export const keys = createKeyStore(ls);
+
+/** 작성 도우미와 함께 쓰는 모델 확인 결과 (같은 키). 없으면 null */
+export const modelCheck = (apiKey) => readSharedCheck(ls, apiKey);
+/** 모델 자동 고르기에서 건너뛸 모델: 확인 결과 '결제 필요' */
+export const skipModels = (apiKey) => paidModels(modelCheck(apiKey));
+export const saveModelCheck = (check, apiKey) => saveSharedCheck(ls, check, apiKey);
 
 function defaults() {
   return { school: 'mid', limits: {}, schoolWords: [], events: [], aiOn: true, aiDefault: 2, modelsAuto: true, models: [...DEFAULT_MODELS], fakeAi: false };

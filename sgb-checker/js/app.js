@@ -1,6 +1,6 @@
 // 생기부 점검기 화면: 시작, 결과 목록, 보고서. 상세는 detail.js, 설정은 settings.js.
 import { h, clear, labelTableCells } from './dom.js';
-import { S, recheck, loadGroups, statusOf, activeIssues, issuesOf, areaLabel, STATUS_LABEL, LEVEL_LABEL, settings, saveSettings, keys, itemCtx } from './state.js';
+import { S, recheck, loadGroups, statusOf, activeIssues, issuesOf, areaLabel, STATUS_LABEL, LEVEL_LABEL, settings, saveSettings, keys, itemCtx, skipModels } from './state.js';
 import { aiReview, AiError } from './ai.js';
 import { runAiAll } from './ai-batch.js';
 import { finish } from '../rules/check.js';
@@ -199,10 +199,11 @@ function startAiAll() {
   aiJob = { running: true, done: 0, total: list.length, failed: 0, stop: false, note: '', gen };
   paintAi();
   announce(`${list.length}명의 글을 AI로 점검합니다.`);
+  const skip = skipModels(k.key);
   const review = async (it) => {
     const text = it.current;
     try {
-      const raw = await aiReview(text, itemCtx(it), { apiKey: k.key, models: settings.models, auto: settings.modelsAuto, fake: settings.fakeAi });
+      const raw = await aiReview(text, itemCtx(it), { apiKey: k.key, models: settings.models, auto: settings.modelsAuto, skip, fake: settings.fakeAi });
       if (it.current !== text || gen !== aiGen) return; // 그사이 글을 고쳤거나 새로 점검함
       it.ai = raw.map((i) => finish(i, text, S.school));
       it.aiNote = it.ai.length ? '' : 'AI가 더 찾은 문제가 없습니다.';
