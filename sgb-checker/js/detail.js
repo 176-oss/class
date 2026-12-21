@@ -97,7 +97,7 @@ export function renderDetail(it, { go, render }) {
     if (!k) { await confirmBox('API 키가 없습니다', '설정에서 Gemini API 키를 넣어 주세요. 작성 도우미에서 넣은 키가 있으면 저절로 씁니다.', '확인'); return; }
     aiBusy = true; render(); announce('AI로 점검하는 중입니다.');
     try {
-      const raw = await aiReview(it.current, itemCtx(it), { apiKey: k.key, models: settings.models, fake: settings.fakeAi });
+      const raw = await aiReview(it.current, itemCtx(it), { apiKey: k.key, models: settings.models, auto: settings.modelsAuto, fake: settings.fakeAi });
       it.ai = raw.map((i) => finish(i, it.current, S.school));
       it.aiNote = it.ai.length ? '' : 'AI가 더 찾은 문제가 없습니다.';
     } catch (e) {

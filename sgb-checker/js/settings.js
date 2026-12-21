@@ -92,7 +92,9 @@ function aiSection(save, render) {
           h('button', { type: 'button', class: 'btn btn-primary', onclick: () => (keys.save(draft) ? done('키를 이 브라우저에 저장했습니다. 작성 도우미가 공용 키 자리를 읽도록 바뀌면 작성 도우미에서도 이 키를 씁니다.') : done(bad)) }, '이 브라우저에 저장'),
           h('button', { type: 'button', class: 'btn', onclick: () => (keys.useForSession(draft) ? done('이번에만 쓰는 키를 넣었습니다. 페이지를 닫으면 사라지고 작성 도우미와 함께 쓰지 않습니다.') : done(bad)) }, '이번에만 사용'),
           keyFormOpen ? h('button', { type: 'button', class: 'btn', onclick: () => { keyFormOpen = false; render(); } }, '취소') : null)) : null),
-    h('div', { class: 'field' }, h('label', { for: 'models' }, '모델 (한 줄에 하나, 위에서부터 쓰고 한도 초과·혼잡이면 다음 모델)'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'models-auto', checked: settings.modelsAuto, onchange: (e) => { settings.modelsAuto = e.target.checked; save(settings.modelsAuto ? '모델을 자동으로 고릅니다.' : '아래 모델 목록을 씁니다.'); } }),
+      '모델 자동 고르기 (작성 도우미처럼 내 키로 쓸 수 있는 모델을 많이 쓸 수 있는 순서(lite 먼저)로 씀)'),
+    h('div', { class: 'field' }, h('label', { for: 'models' }, settings.modelsAuto ? '모델 (자동 고르기가 켜져 있으면 모델 목록을 받지 못했을 때만 씀)' : '모델 (한 줄에 하나, 위에서부터 쓰고 한도 초과·혼잡이면 다음 모델)'),
       h('textarea', { id: 'models', value: settings.models.join('\n'), onchange: (e) => {
         const m = e.target.value.split('\n').map((s) => s.trim()).filter(validModel).slice(0, 8);
         settings.models = m.length ? m : [...DEFAULT_MODELS];
