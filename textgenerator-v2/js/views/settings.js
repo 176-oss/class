@@ -5,7 +5,7 @@ import * as store from '../store.js';
 import { AREAS, AREA_LABELS, DEFAULT_LIMITS, DEFAULT_MODELS, recordKey, newRecord, deriveStatus } from '../core/model.js';
 import { charsForBytes } from '../core/bytes.js';
 import { DEFAULT_FORBIDDEN } from '../core/forbidden.js';
-import { latestModels, probeModels, modelChoices, defaultPick, paidModels, newModelsSince, knownModels } from '../core/gemini.js';
+import { latestModels, probeModels, modelChoices, defaultPick, paidModels, newModelsSince, knownModels, saveSharedCheck } from '../core/gemini.js';
 
 const FAKE_DRIVE_FLAG = 'sgb-v2-dev-fake-drive';
 const CATEGORIES = ['교외 수상', '어학시험', '사교육', '부모 정보', '기관·상표명', '논문·출판', '지식재산권', '교외 활동', '기타'];
@@ -240,6 +240,7 @@ async function runModelCheck() {
     const patch = { modelCheck: r };
     if (first && pick.length) patch.models = pick; // 처음 확인하면 쓸 수 있는 모델로 목록을 채움
     store.updateSettings(patch);
+    try { saveSharedCheck(localStorage, r, key); } catch { /* 점검기와 함께 쓰지 못해도 넘어감 */ }
     newModels = []; newModelsFor = `${r.at}`;
     const n = (s) => r.results.filter((x) => x.status === s).length;
     toast(`모델 확인: 쓸 수 있음 ${n('ok') + n('limited') + n('busy')}개${n('paid') ? `, 결제 필요 ${n('paid')}개` : ''}`);

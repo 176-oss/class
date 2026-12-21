@@ -1,6 +1,6 @@
 // 학생 한 명 상세: 원문 밑줄, 지적 목록([적용] [예외 처리] [그대로 둠]), [정리], [되돌리기], 전후 비교, AI 점검, 작성 도우미로 보내기.
 import { h } from './dom.js';
-import { S, settings, keys, itemCtx, issuesOf, statusOf, setText, undo, areaLabel, STATUS_LABEL, LEVEL_LABEL } from './state.js';
+import { S, settings, keys, skipModels, itemCtx, issuesOf, statusOf, setText, undo, areaLabel, STATUS_LABEL, LEVEL_LABEL } from './state.js';
 import { applyFix, tidy, diff } from '../rules/fix.js';
 import { byteLength } from '../rules/bytes.js';
 import { finish } from '../rules/check.js';
@@ -54,19 +54,6 @@ export function renderDetail(it, { go, render }) {
   const after = (msg) => { render(); announce(msg); };
 
   async function apply(issue) {
-    if (issue.ai && !S.aiConfirmed) {
-      let checked = false;
-      const ok = await ask({
-        title: 'AI 제안 적용',
-        body: [
-          h('p', 'AI가 만든 글을 그대로 입력하면 안 됩니다 (기재요령 중·고 19쪽). 학생의 실제 활동과 맞는지, 과장이나 사실과 다른 내용이 없는지 확인한 뒤 적용하세요.'),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { checked = e.target.checked; } }), '학생의 실제 활동과 맞는지 확인했습니다'),
-        ],
-        buttons: [{ label: '취소', value: false }, { label: '적용', primary: true, value: () => (checked ? true : undefined) }],
-      });
-      if (!ok) return;
-      S.aiConfirmed = true;
-    }
     if (issue.needsConfirm && !(await confirmBox('날짜 확인', `연도가 없는 날짜에 학년도를 붙여 '${issue.fix}'로 바꿉니다. 맞습니까?`, '바꾸기'))) return;
     setText(it, applyFix(it.current, issue));
     after(`'${issue.label}' 지적을 적용했습니다.`);
@@ -97,7 +84,7 @@ export function renderDetail(it, { go, render }) {
     if (!k) { await confirmBox('API 키가 없습니다', '설정에서 Gemini API 키를 넣어 주세요. 작성 도우미에서 넣은 키가 있으면 저절로 씁니다.', '확인'); return; }
     aiBusy = true; render(); announce('AI로 점검하는 중입니다.');
     try {
-      const raw = await aiReview(it.current, itemCtx(it), { apiKey: k.key, models: settings.models, auto: settings.modelsAuto, fake: settings.fakeAi });
+      const raw = await aiReview(it.current, itemCtx(it), { apiKey: k.key, models: settings.models, auto: settings.modelsAuto, skip: skipModels(k.key), fake: settings.fakeAi });
       it.ai = raw.map((i) => finish(i, it.current, S.school));
       it.aiNote = it.ai.length ? '' : 'AI가 더 찾은 문제가 없습니다.';
     } catch (e) {
