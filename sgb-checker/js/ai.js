@@ -281,7 +281,7 @@ export async function aiReview(text, ctx, opts) {
   for (const it of res.rewrites) {
     const p = pos(it); if (!p) continue;
     const ok = suggestionPasses(text, p.start, p.end, it.suggestion, ctx);
-    out.push({ ...base, ...p, ruleId: 'ai-rewrite', reason: ok ? 'AI 수정 문구. 학생의 실제 활동과 맞는지 확인한 뒤 적용' : '자동 제안 없음 (AI 문구가 규칙 점검을 통과하지 못함)', ...(ok ? { fix: it.suggestion } : { noFix: true }) });
+    out.push({ ...base, ...p, ruleId: 'ai-rewrite', reason: ok ? 'AI 수정 문구' : '자동 제안 없음 (AI 문구가 규칙 점검을 통과하지 못함)', ...(ok ? { fix: it.suggestion } : { noFix: true }) });
   }
   return out;
 }

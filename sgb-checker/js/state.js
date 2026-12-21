@@ -55,7 +55,6 @@ export const S = {
   areaKey: 'all', // 결과 표에서 보는 항목(과목): 'all' 또는 '영역|과목'
   panel: false, // 결과 표 오른쪽 상세 패널
   current: 0,
-  aiConfirmed: false,
   notice: null, // { kind, text }
 };
 

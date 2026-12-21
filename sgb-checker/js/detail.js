@@ -54,19 +54,6 @@ export function renderDetail(it, { go, render }) {
   const after = (msg) => { render(); announce(msg); };
 
   async function apply(issue) {
-    if (issue.ai && !S.aiConfirmed) {
-      let checked = false;
-      const ok = await ask({
-        title: 'AI 제안 적용',
-        body: [
-          h('p', 'AI가 만든 글을 그대로 입력하면 안 됩니다 (기재요령 중·고 19쪽). 학생의 실제 활동과 맞는지, 과장이나 사실과 다른 내용이 없는지 확인한 뒤 적용하세요.'),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { checked = e.target.checked; } }), '학생의 실제 활동과 맞는지 확인했습니다'),
-        ],
-        buttons: [{ label: '취소', value: false }, { label: '적용', primary: true, value: () => (checked ? true : undefined) }],
-      });
-      if (!ok) return;
-      S.aiConfirmed = true;
-    }
     if (issue.needsConfirm && !(await confirmBox('날짜 확인', `연도가 없는 날짜에 학년도를 붙여 '${issue.fix}'로 바꿉니다. 맞습니까?`, '바꾸기'))) return;
     setText(it, applyFix(it.current, issue));
     after(`'${issue.label}' 지적을 적용했습니다.`);
