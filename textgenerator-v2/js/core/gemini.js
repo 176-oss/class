@@ -10,7 +10,7 @@ import { DEFAULT_MODELS, DEFAULT_LIMITS } from './model.js';
 import { AUTO_TRY, rankTextModels, errorKind, paidModels, PROBE_PROMPT, probeWith } from './gemini-models.js';
 
 // 모델 고르기는 점검기와 함께 쓰는 gemini-models.js 에 있다
-export { AUTO_TRY, modelVersion, rankTextModels, paidModels, defaultPick, MODEL_CHECK_KEY, saveSharedCheck, readSharedCheck } from './gemini-models.js';
+export { AUTO_TRY, modelVersion, rankTextModels, paidModels, defaultPick, modelChoices, newModelsSince, MODEL_CHECK_KEY, saveSharedCheck, readSharedCheck } from './gemini-models.js';
 
 export { AiError, AI_USER_MESSAGES } from './ai-error.js';
 
@@ -179,26 +179,8 @@ export function probeModels({ apiKey, fetchImpl = globalThis.fetch, max = 12, co
   });
 }
 
-/** 확인한 뒤에 새로 나온 글쓰기 모델 (지금 목록 names 가운데 지난 확인 때 없던 것, 쓰는 순서). 확인한 적 없으면 [] */
-export function newModelsSince(check, names) {
-  if (!check) return [];
-  const seen = new Set([...(Array.isArray(check.listed) ? check.listed : []), ...(Array.isArray(check.results) ? check.results.map((r) => r.model) : [])]);
-  return rankTextModels(Array.isArray(names) ? names : []).filter((m) => !seen.has(m));
-}
-
 /** 내 키로 쓸 수 있는 모델 이름 (한동안 기억해 두고 다시 쓴다. 시험 요청 없음) */
 export const knownModels = ({ apiKey, fetchImpl = globalThis.fetch, signal } = {}) => availableModels({ apiKey, fetchImpl, signal });
-
-/** 확인 결과로 고를 목록 만들기: 지금 쓰는 모델(체크)을 그 순서대로, 나머지는 확인 결과 순서로 (체크 안 함) */
-export function modelChoices(results, current) {
-  const res = Array.isArray(results) ? results : [];
-  const statusOf = new Map(res.map((r) => [r.model, r.status]));
-  const cur = [...new Set((Array.isArray(current) ? current : []).map(cleanModelName).filter(Boolean))];
-  return [
-    ...cur.map((model) => ({ model, status: statusOf.get(model) || 'unknown', checked: true })),
-    ...res.filter((r) => !cur.includes(r.model)).map((r) => ({ model: r.model, status: r.status, checked: false })),
-  ];
-}
 
 /** 처음 고를 모델: 확인 결과 가운데 쓸 수 있는 것(ok, 한도만 찬 것, 혼잡) 쓰는 순서 */
 

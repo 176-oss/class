@@ -5,6 +5,7 @@
 // keyTail 은 키 끝 4자리 (다른 키로 확인한 결과는 쓰지 않음). 학생 정보는 없다.
 
 export const MODEL_CHECK_KEY = 'class:gemini-model-check';
+const cleanName = (m) => String(m ?? '').trim().replace(/^models\//, '');
 // 글을 쓰지 않는 모델 (음성, 그림, 실시간, 임베딩, 화면 조작 등)
 export const SKIP_MODEL = /(tts|image|imagen|veo|live|audio|embedding|computer|native|robotics|learnlm|aqa|transcribe|translate|decision)/i;
 /** 자동 모드에서 한 번에 차례로 시도할 모델 수 */
@@ -54,6 +55,24 @@ export function errorKind(status, bodyText) {
 
 /** 모델 확인 결과에서 '결제 필요'로 나온 모델 (자동 모드에서 건너뜀) */
 export const paidModels = (check) => (Array.isArray(check?.results) ? check.results : []).filter((r) => r.status === 'paid').map((r) => r.model);
+
+/** 확인한 뒤에 새로 나온 글쓰기 모델 (지금 목록 names 가운데 지난 확인 때 없던 것, 쓰는 순서). 확인한 적 없으면 [] */
+export function newModelsSince(check, names) {
+  if (!check) return [];
+  const seen = new Set([...(Array.isArray(check.listed) ? check.listed : []), ...(Array.isArray(check.results) ? check.results.map((r) => r.model) : [])]);
+  return rankTextModels(Array.isArray(names) ? names : []).filter((m) => !seen.has(m));
+}
+
+/** 확인 결과로 고를 목록 만들기: 지금 쓰는 모델(체크)을 그 순서대로, 나머지는 확인 결과 순서로 (체크 안 함) */
+export function modelChoices(results, current) {
+  const res = Array.isArray(results) ? results : [];
+  const statusOf = new Map(res.map((r) => [r.model, r.status]));
+  const cur = [...new Set((Array.isArray(current) ? current : []).map(cleanName).filter(Boolean))];
+  return [
+    ...cur.map((model) => ({ model, status: statusOf.get(model) || 'unknown', checked: true })),
+    ...res.filter((r) => !cur.includes(r.model)).map((r) => ({ model: r.model, status: r.status, checked: false })),
+  ];
+}
 
 /** 처음 고를 모델: 확인 결과 가운데 쓸 수 있는 것(ok, 한도만 찬 것, 혼잡) 쓰는 순서 */
 export const defaultPick = (results) => (Array.isArray(results) ? results : []).filter((r) => ['ok', 'limited', 'busy'].includes(r.status)).map((r) => r.model);

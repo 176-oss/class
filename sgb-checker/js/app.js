@@ -213,6 +213,7 @@ function startAiAll() {
     }
   };
   runAiAll(list, review, {
+    concurrency: settings.aiConcurrency,
     isStopped: () => aiJob?.gen !== gen || aiJob.stop,
     onProgress: (p) => { if (aiJob?.gen === gen) { Object.assign(aiJob, p); paintAi(); } },
   }).then((r) => {

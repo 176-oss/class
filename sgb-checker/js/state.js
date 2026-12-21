@@ -18,7 +18,7 @@ export const skipModels = (apiKey) => paidModels(modelCheck(apiKey));
 export const saveModelCheck = (check, apiKey) => saveSharedCheck(ls, check, apiKey);
 
 function defaults() {
-  return { school: 'mid', limits: {}, schoolWords: [], events: [], aiOn: true, aiDefault: 2, modelsAuto: true, models: [...DEFAULT_MODELS], fakeAi: false };
+  return { school: 'mid', limits: {}, schoolWords: [], events: [], aiOn: true, aiDefault: 2, modelsAuto: true, models: [...DEFAULT_MODELS], aiConcurrency: 3, fakeAi: false };
 }
 function loadSettings() {
   const d = defaults();
@@ -35,6 +35,7 @@ function loadSettings() {
     d.aiOn = v.aiDefault === 2 ? v.aiOn === true : true;
     d.fakeAi = v.fakeAi === true;
     d.modelsAuto = v.modelsAuto !== false; // 모델 자동 고르기 (기본 켜짐)
+    if (Number.isInteger(v.aiConcurrency) && v.aiConcurrency >= 1 && v.aiConcurrency <= 10) d.aiConcurrency = v.aiConcurrency;
     if (Array.isArray(v.models)) { const m = v.models.filter(validModel).slice(0, 8); if (m.length) d.models = m; }
   } catch { /* 깨진 설정은 기본값 */ }
   return d;
