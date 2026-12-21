@@ -114,12 +114,18 @@ async function onFiles(files, input) {
   readyOrAsk(groups, problems, `파일 ${Math.min(files.length, MAX_FILES)}개`);
 }
 
+/** 쪽이 바뀌어 다음 줄로 넘어간 글을 이어 붙였으면 알림 */
+function joinedNote(groups) {
+  const n = groups.reduce((a, g) => a + (g.joined || 0), 0);
+  return n ? ` 다음 쪽으로 넘어간 글 ${n}곳은 앞 학생 글에 이어 붙여 읽었습니다.` : '';
+}
+
 /** 항목을 모두 알면 바로 점검하고, 모르는 시트가 있으면 그것만 고르게 한다 */
 function readyOrAsk(groups, problems, what) {
   if (groups.every((g) => g.area && areaById(g.area)?.chars[S.school])) {
     startCheck(groups);
     const n = groups.reduce((a, g) => a + g.rows.length, 0);
-    S.notice = { kind: problems.length ? 'warn' : 'info', text: `${what}에서 시트 ${groups.length}개, ${n}명의 글을 읽어 점검했습니다. 항목은 시트 이름과 머리글로 정했습니다.${problems.length ? ` 읽지 못한 것: ${problems.join(' ')}` : ''}` };
+    S.notice = { kind: problems.length ? 'warn' : 'info', text: `${what}에서 시트 ${groups.length}개, ${n}명의 글을 읽어 점검했습니다. 항목은 시트 이름과 머리글로 정했습니다.${joinedNote(groups)}${problems.length ? ` 읽지 못한 것: ${problems.join(' ')}` : ''}` };
     render();
     return;
   }
@@ -132,6 +138,7 @@ function pendingView() {
   return h('div', { class: 'alert stack', role: 'group', 'aria-label': '읽은 시트' },
     h('p', null, h('b', '항목을 골라 주세요'), ' 시트 이름과 머리글로 항목을 알 수 없는 것이 있습니다.'),
     pending.problems.map((p) => h('p', { class: 'muted' }, p)),
+    joinedNote(pending.groups) ? h('p', { class: 'muted' }, joinedNote(pending.groups).trim()) : null,
     h('div', { class: 'table-wrap' }, h('table', null,
       h('thead', null, h('tr', null, ['시트', '학생 수', '항목', '과목'].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', null, pending.groups.map((g, i) => {
