@@ -124,10 +124,86 @@ async function callOnce({ model, apiKey, prompt, fetchImpl, timeoutMs }) {
   } finally { clearTimeout(timer); }
 }
 
-/** 모델 순서대로. 한도 초과·혼잡·모델 없음이면 다음 모델 */
-export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = TIMEOUT_MS }) {
+// ---------- 모델 자동 고르기 (작성 도우미와 같은 방식) ----------
+// 글을 쓰지 않는 모델 (음성, 그림, 실시간, 임베딩, 화면 조작 등)
+const SKIP_MODEL = /(tts|image|imagen|veo|live|audio|embedding|computer|native|robotics|learnlm|aqa|transcribe|translate|decision)/i;
+export const AUTO_TRY = 6; // 자동 모드에서 차례로 시도할 모델 수
+const LIST_TTL_MS = 10 * 60 * 1000;
+let listCache = { key: '', at: 0, names: null };
+let listInflight = null; // 여러 학생을 동시에 보낼 때 목록 요청은 한 번만
+
+/** 시험용: 기억한 목록 비우기 */
+export function clearModelListCache() { listCache = { key: '', at: 0, names: null }; listInflight = null; }
+
+/** 내 키로 generateContent 를 쓸 수 있는 모델 이름 목록 (models/ 뺀 이름). 학생 글은 보내지 않는다 */
+export async function listModels({ apiKey, fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
   if (!apiKey) throw new AiError('key');
-  const list = (models?.length ? models : DEFAULT_MODELS).filter(validModel);
+  const names = [];
+  let pageToken = '';
+  for (let page = 0; page < 5; page++) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    let res, body;
+    try {
+      res = await fetchImpl(`${API_BASE}?pageSize=1000${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { method: 'GET', headers: { 'x-goog-api-key': String(apiKey) }, signal: ctl.signal });
+      body = await res.text();
+    } catch { throw new AiError('network'); } finally { clearTimeout(timer); }
+    if (!res.ok) throw new AiError(kindOf(res.status, String(body)));
+    let data;
+    try { data = JSON.parse(body); } catch { throw new AiError('parse'); }
+    for (const m of Array.isArray(data?.models) ? data.models : []) {
+      const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+      if (methods.includes('generateContent') && typeof m?.name === 'string') names.push(m.name.replace(/^models\//, ''));
+    }
+    pageToken = typeof data?.nextPageToken === 'string' ? data.nextPageToken : '';
+    if (!pageToken) break;
+  }
+  return names;
+}
+
+/** 모델 이름의 버전 숫자 (gemini-3.1-flash-lite -> 3.1, gemini-flash-latest -> 0) */
+export function modelVersion(name) {
+  const v = String(name ?? '').match(/^gemini-(\d+(?:\.\d+)?)/);
+  return v ? parseFloat(v[1]) : 0;
+}
+// 종류 순서: lite(무료 하루 한도가 가장 큼) -> flash -> 이름 모를 새 모델 -> pro(무료 키로는 대개 못 씀)
+const tierOf = (n) => (/lite/.test(n) ? 0 : /flash/.test(n) ? 1 : /pro/.test(n) ? 3 : 2);
+const unstable = (n) => (/(preview|-exp|experimental)/.test(n) ? 1 : 0);
+/** 글쓰기에 쓸 수 있는 Gemini 모델을 많이 쓸 수 있는 순서로 (작성 도우미 rankTextModels 와 같음) */
+export function rankTextModels(names) {
+  return [...new Set(names)]
+    .filter((n) => /^gemini-/.test(n) && !SKIP_MODEL.test(n) && validModel(n))
+    .sort((a, b) => ((modelVersion(a) ? 0 : 1) - (modelVersion(b) ? 0 : 1))
+      || (tierOf(a) - tierOf(b))
+      || (unstable(a) - unstable(b))
+      || (modelVersion(b) - modelVersion(a))
+      || b.localeCompare(a));
+}
+
+/** 자동 목록: 내 키로 쓸 수 있는 모델을 많이 쓸 수 있는 순서로 앞에서 AUTO_TRY 개 (10분 기억) */
+export async function autoModels({ apiKey, fetchImpl = globalThis.fetch } = {}) {
+  const key = String(apiKey);
+  let names;
+  if (listCache.names && listCache.key === key && Date.now() - listCache.at < LIST_TTL_MS) names = listCache.names;
+  else if (listInflight && listInflight.key === key) names = await listInflight.promise;
+  else {
+    const promise = listModels({ apiKey, fetchImpl }).then((n) => { listCache = { key, at: Date.now(), names: n }; return n; });
+    listInflight = { key, promise };
+    try { names = await promise; } finally { if (listInflight?.promise === promise) listInflight = null; }
+  }
+  return rankTextModels(names).slice(0, AUTO_TRY);
+}
+
+/**
+ * 모델 순서대로. 한도 초과·혼잡·모델 없음이면 다음 모델.
+ * auto=true 면 설정 목록 대신 내 키로 쓸 수 있는 모델을 lite 부터 (목록을 못 받으면 설정 목록으로)
+ */
+export async function callGemini({ models, apiKey, prompt, fetchImpl = globalThis.fetch, timeoutMs = TIMEOUT_MS, auto = false }) {
+  if (!apiKey) throw new AiError('key');
+  let list = (models?.length ? models : DEFAULT_MODELS).filter(validModel);
+  if (auto) {
+    try { const a = await autoModels({ apiKey, fetchImpl }); if (a.length) list = a; } catch (e) { if (e?.kind === 'key') throw e; /* 설정 목록으로 */ }
+  }
   if (!list.length) throw new AiError('model');
   let last;
   for (const model of list) {
@@ -183,14 +259,14 @@ export function suggestionPasses(text, start, end, suggestion, ctx) {
 /**
  * 글 하나를 AI로 점검해 지적 목록으로.
  * ctx: checkText ctx (school, area, subject, names, limitBytes ...)
- * opts: { apiKey, models, fetchImpl, fake }
+ * opts: { apiKey, models, auto(모델 자동 고르기), fetchImpl, fake }
  */
 export async function aiReview(text, ctx, opts) {
   const { masked, toReal } = maskNames(text, ctx.names);
   // 한 번 더 확인: 가린 글에 이름(성까지, 또는 세 글자 이름의 이름 부분)이 남아 있으면 보내지 않음
   if (maskNames(masked, ctx.names).masked !== masked) throw new AiError('privacy');
   const prompt = buildPrompt({ text: masked, area: ctx.area, subject: ctx.subject, school: ctx.school });
-  const raw = opts.fake ? fakeAi(masked) : await callGemini({ models: opts.models, apiKey: opts.apiKey, prompt, fetchImpl: opts.fetchImpl });
+  const raw = opts.fake ? fakeAi(masked) : await callGemini({ models: opts.models, apiKey: opts.apiKey, prompt, fetchImpl: opts.fetchImpl, auto: !!opts.auto });
   const res = parseAiResponse(raw, masked);
   const out = [];
   const pos = (it) => {

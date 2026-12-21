@@ -118,3 +118,37 @@ test('가짜 AI 모드는 호출하지 않음', async () => {
   assert.equal(called, false);
   assert.ok(out.some((i) => i.ruleId === 'ai-listing'));
 });
+
+test('모델 자동 고르기: 내 키로 쓸 수 있는 모델을 lite 먼저, 글 못 쓰는 모델 빼고, 목록 요청에는 학생 글이 없음', async () => {
+  const { rankTextModels, callGemini, clearModelListCache, AUTO_TRY } = await import('../js/ai.js');
+  assert.deepEqual(rankTextModels(['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash-preview-tts', 'gemini-flash-latest', 'gemini-3.1-flash-lite-preview']),
+    ['gemini-3.1-flash-lite', 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-flash-latest']);
+  clearModelListCache();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body || '' });
+    if (init.method === 'GET') return new Response(JSON.stringify({ models: [{ name: 'models/gemini-9-flash-lite', supportedGenerationMethods: ['generateContent'] }, { name: 'models/gemini-9-pro', supportedGenerationMethods: ['generateContent'] }, { name: 'models/text-embedding-9', supportedGenerationMethods: ['embedContent'] }] }), { status: 200 });
+    if (url.includes('gemini-9-flash-lite')) return new Response('{}', { status: 429 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }), { status: 200 });
+  };
+  const out = await callGemini({ models: ['old-model-x'], apiKey: 'TEST-FAKE-KEY', prompt: { system: 's', user: '학생 글' }, fetchImpl, auto: true });
+  assert.equal(out, '{"ok":true}');
+  assert.equal(calls[0].method, 'GET');
+  assert.ok(!calls[0].body.includes('학생 글'));
+  assert.ok(!calls[0].url.includes('TEST-FAKE-KEY'), '키는 주소에 넣지 않음');
+  assert.deepEqual(calls.slice(1).map((c) => c.url.match(/models\/([^:]+):/)[1]), ['gemini-9-flash-lite', 'gemini-9-pro']);
+  // 두 번째는 기억한 목록을 씀 (목록 요청 없음)
+  calls.length = 0;
+  await callGemini({ models: [], apiKey: 'TEST-FAKE-KEY', prompt: { system: 's', user: 'u' }, fetchImpl, auto: true });
+  assert.ok(calls.every((c) => c.method !== 'GET'));
+  // 목록을 못 받으면 설정 목록으로
+  clearModelListCache();
+  const used = [];
+  await callGemini({ models: ['gemini-2.5-flash'], apiKey: 'TEST-FAKE-KEY', prompt: { system: 's', user: 'u' }, auto: true, fetchImpl: async (url, init) => {
+    if (init.method === 'GET') return new Response('oops', { status: 500 });
+    used.push(url); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{}' }] } }] }), { status: 200 });
+  } });
+  assert.match(used[0], /gemini-2\.5-flash:generateContent/);
+  assert.equal(AUTO_TRY, 6);
+  clearModelListCache();
+});
