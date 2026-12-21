@@ -1,6 +1,6 @@
 // 엑셀·CSV·붙여넣기 읽기. XLSX(SheetJS)는 주입받는다 (브라우저: window.XLSX, 테스트: lib 파일).
 // 다른 선생님이 보낸 파일을 여는 도구라 믿지 않는 입력으로 다룬다: 크기·시트·행 제한, 값만 읽기, 정해진 열만 꺼내기.
-import { areaFromSheetName } from '../rules/areas.js';
+import { areaFromSheetName, areaById } from '../rules/areas.js';
 
 export const LIMITS = { bytes: 5 * 1024 * 1024, sheets: 30, rows: 3000, cell: 5000 };
 export const EXTENSIONS = ['xlsx', 'xls', 'csv'];
@@ -15,23 +15,51 @@ const HEAD = {
   name: ['이름', '성명'],
   subject: ['과목'],
   text: ['내용', '특기사항', '세부능력', '종합의견'],
+  area: ['영역'],
 };
 const cell = (v) => (v == null ? '' : String(v));
 const has = (c, words) => words.some((w) => c.replace(/\s/g, '').includes(w));
 
-/** 첫 10행 안에서 머리글 행 찾기. { row, cols: { id, name, subject, text } } 또는 null */
+function headerCols(cells) {
+  const cols = {};
+  cells.forEach((v, c) => {
+    const s = cell(v).trim();
+    if (!s || s.length > 30) return;
+    for (const k of Object.keys(HEAD)) if (cols[k] == null && has(s, HEAD[k])) { cols[k] = c; break; }
+  });
+  if (cols.id == null && cols.num != null) cols.id = cols.num;
+  delete cols.num;
+  return cols;
+}
+
+/**
+ * 첫 10행 안에서 머리글 행 찾기. { row(마지막 머리글 행), rows(머리글 행들), cols: { id, name, subject, text, area } } 또는 null
+ * 나이스 인쇄용 창체 엑셀처럼 머리글이 두 줄이면(번호·성명 / 영역·특기사항) 두 줄을 합쳐 본다.
+ */
 export function findHeader(rows) {
-  for (let r = 0; r < Math.min(10, rows.length); r++) {
-    const cols = {};
-    (rows[r] || []).forEach((v, c) => {
-      const s = cell(v).trim();
-      if (!s || s.length > 30) return;
-      for (const k of Object.keys(HEAD)) if (cols[k] == null && has(s, HEAD[k])) { cols[k] = c; break; }
-    });
-    if (cols.id == null && cols.num != null) cols.id = cols.num;
-    delete cols.num;
-    if (cols.text != null && (cols.id != null || cols.name != null)) return { row: r, cols };
+  const n = Math.min(10, rows.length);
+  for (let r = 0; r < n; r++) {
+    const cols = headerCols(rows[r] || []);
+    if (cols.text != null && (cols.id != null || cols.name != null)) return { row: r, rows: [r], cols };
   }
+  for (let r = 0; r + 1 < n; r++) {
+    const a = rows[r] || [];
+    const b = rows[r + 1] || [];
+    const merged = Array.from({ length: Math.max(a.length, b.length) }, (_, c) => [cell(a[c]).trim(), cell(b[c]).trim()].filter(Boolean).join(' '));
+    const cols = headerCols(merged);
+    if (cols.text != null && (cols.id != null || cols.name != null) && headerCols(a).text == null) return { row: r + 1, rows: [r, r + 1], cols };
+  }
+  return null;
+}
+
+/** 줄마다 나뉜 창체 영역 이름 -> 점검 항목 */
+function rowArea(v) {
+  const s = cell(v).replace(/[\s·ㆍ･_]/g, '');
+  if (!s) return null;
+  if (s.includes('자율') || s.includes('자치')) return 'autonomy';
+  if (s.includes('동아리')) return 'club';
+  if (s.includes('진로')) return 'career';
+  if (s.includes('행동특성')) return 'behavior';
   return null;
 }
 
@@ -62,7 +90,8 @@ export function areaFromHeader(rows, head) {
 /**
  * 시트 목록 -> 점검 묶음.
  * sheets: [{ name, rows: 셀 값 2차원 배열 }]
- * @returns { groups: [{ sheetName, area, subject, rows: [{ studentId, name, subject, text, tooLong }] }], problems: [문장] }
+ * 나이스 인쇄용 엑셀처럼 쪽마다 되풀이되는 머리글 줄은 건너뛰고, 번호·이름 없이 글만 있는 줄은 앞 학생 글에 이어 붙인다.
+ * @returns { groups: [{ sheetName, area, subject, joined(이어 붙인 줄 수), rows: [{ studentId, name, subject, text, tooLong, joined? }] }], problems: [문장] }
  */
 export function parseSheets(sheets) {
   const groups = [];
@@ -73,18 +102,67 @@ export function parseSheets(sheets) {
     const head = findHeader(rows);
     if (!head) { problems.push(`'${sh.name}' 시트에서 머리글(학번·이름·내용)을 찾지 못함`); continue; }
     const guess = areaFromSheetName(sh.name) || areaFromHeader(rows, head);
+    // 나이스 인쇄용 엑셀(쪽마다 머리글·쪽 번호가 되풀이됨)도 읽는다:
+    // - 되풀이되는 머리글 줄은 건너뜀
+    // - 번호·이름이 빈 줄은 앞 학생으로 봄 (쪽이 바뀌어 글이 이어지는 줄, 창체의 다음 영역 줄)
+    // - 같은 학생·같은 영역·같은 과목이 바로 이어지면(쪽이 바뀌며 번호·이름이 다시 나온 줄) 글을 그대로 이어 붙임
+    // - 영역 칸이 있고 영역이 여럿이면 영역마다 묶음을 나눔 (창체: 자율, 동아리, 진로)
+    const headKey = (row) => ['id', 'name', 'text', 'area'].map((k) => (head.cols[k] == null ? '' : cell((row || [])[head.cols[k]]).replace(/\s/g, ''))).join('|');
+    const headSigs = new Set(head.rows.map((i) => headKey(rows[i])));
     const out = [];
+    let joined = 0;
+    let cur = null; // { id, name }
+    let subject = '';
+    let area = null;
     for (let r = head.row + 1; r < rows.length; r++) {
       const row = rows[r] || [];
+      if (headSigs.has(headKey(row))) continue;
       const get = (k) => (head.cols[k] == null ? '' : cell(row[head.cols[k]]).trim());
       const id = get('id'), name = get('name');
-      let text = head.cols.text == null ? '' : cell(row[head.cols.text]).replace(/\r\n?/g, '\n');
-      if (!id && !name && !text.trim()) continue;
+      const raw = head.cols.text == null ? '' : cell(row[head.cols.text]).replace(/\r\n?/g, '\n');
+      const a = head.cols.area == null ? null : rowArea(get('area'));
+      if (!id && !name && !raw.trim() && !a) continue;
+      if (id || name) {
+        if (!cur || cur.id !== id || cur.name !== name) { cur = { id, name }; if (head.cols.area != null) area = null; }
+      }
+      if (get('subject')) subject = get('subject');
+      if (a) area = a;
+      if (/^희망\s*분야$/.test(raw.trim())) continue; // 창체 진로 영역의 '희망분야' 이름 칸 (글은 다음 줄)
+      if (!raw.trim() && !(id || name)) continue;
+      const prev = out[out.length - 1];
+      const known = cur && (cur.id || cur.name);
+      if (known && prev && prev.studentId === cur.id.slice(0, 20) && prev.name === cur.name.slice(0, 30) && prev.area === area && prev.subjectKey === subject) {
+        if (raw.trim()) {
+          // 쪽이 바뀌며 낱말 중간에서 끊긴 글은 그대로 붙이고, 앞 조각이 문장 끝(마침표 등)이면 한 칸 띄움 (예: 동아리 다음 활동 '(부서명)...')
+          const gap = /[.!?)]\s*$/.test(prev.raw) && !/\s$/.test(prev.raw) && !/^\s/.test(raw) ? ' ' : '';
+          prev.raw += gap + raw; prev.parts += 1; joined += 1;
+        }
+        continue;
+      }
+      out.push({ studentId: (known ? cur.id : id).slice(0, 20), name: (known ? cur.name : name).slice(0, 30), subject: (subject || guess?.subject || '').slice(0, 40), subjectKey: subject, area, raw, parts: 1 });
+      if (!known) cur = null;
+    }
+    for (const x of out) {
+      let text = x.raw;
       let tooLong = false;
       if (text.length > LIMITS.cell) { text = text.slice(0, LIMITS.cell); tooLong = true; }
-      out.push({ studentId: id.slice(0, 20), name: name.slice(0, 30), subject: (get('subject') || guess?.subject || '').slice(0, 40), text: text.trim(), tooLong });
+      x.text = text.trim();
+      x.tooLong = tooLong;
+      if (x.parts > 1) x.joined = x.parts; // 몇 줄을 이어 붙였는지 (확인용)
+      delete x.raw;
+      delete x.parts;
+      delete x.subjectKey;
     }
-    groups.push({ sheetName: String(sh.name).slice(0, 40), area: guess?.area || null, subject: guess?.subject || (guess?.area === 'subject' ? out.find((x) => x.subject)?.subject || '' : ''), rows: out });
+    const areas = [...new Set(out.map((x) => x.area).filter(Boolean))];
+    if (head.cols.area != null && areas.length > 1) {
+      for (const ar of areas) {
+        const part = out.filter((x) => x.area === ar);
+        groups.push({ joined: part.reduce((n, x) => n + (x.joined ? x.joined - 1 : 0), 0), sheetName: `${String(sh.name).slice(0, 30)} · ${areaById(ar)?.label || ar}`, area: ar, subject: '', rows: part.map(({ area: _a, ...x }) => x) });
+      }
+      continue;
+    }
+    for (const x of out) delete x.area;
+    groups.push({ joined, sheetName: String(sh.name).slice(0, 40), area: guess?.area || null, subject: guess?.subject || (guess?.area === 'subject' ? out.find((x) => x.subject)?.subject || '' : ''), rows: out });
   }
   return { groups, problems };
 }
