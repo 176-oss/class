@@ -18,6 +18,9 @@ class Sheet {
   getMaxRows() { return this.max; }
   insertRowsAfter(_, n) { this.max += n; }
   setFrozenRows() {}
+  setColumnWidth() {}
+  hideColumns(c) { (this.hidden ??= new Set()).add(c); }
+  setConditionalFormatRules(r) { this.rules = r; }
   getLastRow() { let n = this.rows.length; while (n && !this.rows[n - 1].some((v) => v !== '' && v != null)) n--; return n; }
   getDataRange() { return this.getRange(1, 1, Math.max(1, this.rows.length), Math.max(1, ...this.rows.map((r) => r.length))); }
   getProtections() { return [...this.protections]; }
@@ -45,8 +48,15 @@ class Sheet {
       clearContent() { each((r, c) => set(r, c, '')); return range; },
       setFontWeight: () => range,
     };
+    // 모양만 바꾸는 것은 받기만 한다
+    ['setWrap', 'setVerticalAlignment', 'setHorizontalAlignment', 'setBorder', 'setBackground', 'setFontColor'].forEach((k) => { range[k] = () => range; });
     return range;
   }
+}
+function conditionalRule() {
+  const rule = { build: () => rule, whenFormulaSatisfied: (f) => { rule.formula = f; return rule; } };
+  ['setBackground', 'setFontColor', 'setStrikethrough', 'setRanges'].forEach((k) => { rule[k] = () => rule; });
+  return rule;
 }
 
 export function sampleClass(cls, teacherOfKorean, requests = []) {
@@ -89,7 +99,7 @@ export function makeApp(sheets = sampleBook()) {
   const ui = { ButtonSet: { OK: 1, OK_CANCEL: 2 }, Button: { OK: 1 }, alert: (...a) => { alerts.push(a); return 1; } };
   const context = {
     console: { error: (...a) => { app.lastError = a.join(' '); } },
-    SpreadsheetApp: { ProtectionType: { SHEET: 1 }, getActiveSpreadsheet: () => book, flush() {}, getUi() { if (!app.uiAllowed) throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); return ui; } },
+    SpreadsheetApp: { ProtectionType: { SHEET: 1 }, BorderStyle: { SOLID: 1 }, newConditionalFormatRule: conditionalRule, getActiveSpreadsheet: () => book, flush() {}, getUi() { if (!app.uiAllowed) throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); return ui; } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
     LockService: { getScriptLock: () => ({ tryLock: () => !app.lockBusy, releaseLock() {} }) },
     ScriptApp: { getService: () => ({ getUrl: () => 'https://example.test/exec' }) },

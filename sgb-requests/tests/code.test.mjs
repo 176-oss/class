@@ -104,7 +104,7 @@ test('저장이 몰리면 안내하고, 웹앱에서는 메뉴 함수를 부를 
   app.uiAllowed = false;
   const code = app.props.code;
   const menus = Object.keys(app.fn).filter((k) => typeof app.fn[k] === 'function' && !k.endsWith('_') && !['doGet', 'api'].includes(k));
-  assert.deepEqual(menus.sort(), ['menuLockClassSheets', 'menuNewCode', 'menuSetup', 'menuShowCode', 'menuUnlockClassSheets', 'onOpen']);
+  assert.deepEqual(menus.sort(), ['menuFormat', 'menuLockClassSheets', 'menuNewCode', 'menuSetup', 'menuShowCode', 'menuUnlockClassSheets', 'onOpen']);
   for (const m of menus) assert.throws(() => app.fn[m](), /getUi/);
   assert.equal(app.props.code, code);
 });
@@ -134,4 +134,18 @@ test('설치 전에는 설치하라고 알린다', () => {
   const app = makeApp();
   app.props.code = 'TESTCODE';
   assert.equal(app.api('load').code, 'not_ready');
+});
+
+test('요청 탭을 정리해도 값과 열 순서는 그대로이고, 볼 필요 없는 열만 숨긴다', () => {
+  const app = makeApp();
+  app.fn.menuSetup();
+  const sheet = app.sheet('웹앱_요청');
+  const before = JSON.stringify(sheet.rows);
+  app.fn.menuFormat();
+  assert.equal(JSON.stringify(sheet.rows), before);
+  assert.deepEqual([...sheet.hidden].map((c) => sheet.rows[0][c - 1]), ['id', '요청자', '버전', '출처']);
+  assert.deepEqual(Array.from(sheet.rules, (r) => r.formula), ['=$J2="요청"', '=$J2="완료"', '=$J2="삭제"']);
+  assert.equal(sheet.rows[0][9], '상태');
+  app.uiAllowed = false;
+  assert.throws(() => app.fn.menuFormat());
 });

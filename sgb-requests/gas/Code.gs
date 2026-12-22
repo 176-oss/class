@@ -29,6 +29,7 @@ function onOpen() {
     .addItem('1. 처음 설치 / 반 시트 다시 읽기', 'menuSetup')
     .addItem('2. 입장 코드와 주소 보기', 'menuShowCode')
     .addSeparator()
+    .addItem('요청 탭 보기 좋게 정리', 'menuFormat')
     .addItem('반 시트 잠그기', 'menuLockClassSheets')
     .addItem('반 시트 잠금 풀기', 'menuUnlockClassSheets')
     .addItem('입장 코드 새로 만들기', 'menuNewCode')
@@ -60,6 +61,12 @@ function menuNewCode() {
   if (answer !== ui.Button.OK) return;
   PropertiesService.getScriptProperties().setProperty('code', newCode_());
   menuShowCode();
+}
+
+function menuFormat() {
+  const ui = SpreadsheetApp.getUi();
+  withLock_(formatRequests_);
+  ui.alert("'" + SHEET.requests + "' 탭을 정리했습니다.");
 }
 
 function menuLockClassSheets() {
@@ -119,6 +126,7 @@ function setup_() {
   });
   appendRows_('requests', fresh);
   appendRows_('log', fresh.map(function (r) { return logRow_(now, r.id, '시트에서 가져옴', '', null, r); }));
+  formatRequests_();
   getCode_();
   return { classes: classes, subjects: subjects.length, students: students.length, imported: fresh.length, skipped: skipped };
 }
@@ -373,6 +381,30 @@ function ensureSheet_(key) {
   sheet.setFrozenRows(1);
   protect_(sheet, '생기부 수정요청 웹앱 저장소: 직접 고치지 마세요');
   return sheet;
+}
+
+// 사람이 읽기 좋게 모양만 바꾼다. 열 순서와 값은 웹앱이 쓰므로 그대로 두고, 볼 필요 없는 열은 숨긴다.
+function formatRequests_() {
+  const sheet = ensureSheet_('requests');
+  const columns = COLUMNS.requests;
+  const widths = { '반': 55, '구분': 85, '교과': 140, '담당교사': 100, '학번': 65, '이름': 75, '수정전': 330, '수정후': 330, '상태': 60, '요청시각': 125, '처리자': 75, '처리시각': 125 };
+  columns.forEach(function (c, i) {
+    if (widths[c]) sheet.setColumnWidth(i + 1, widths[c]);
+    else sheet.hideColumns(i + 1); // id, 요청자, 버전, 출처
+  });
+  const rows = sheet.getMaxRows();
+  sheet.getRange(1, 1, rows, columns.length).setWrap(true).setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, true, true, '#B8AD9A', SpreadsheetApp.BorderStyle.SOLID);
+  sheet.getRange(1, 1, 1, columns.length).setBackground('#6B4410').setFontColor('#FFFFFF').setHorizontalAlignment('center');
+  const all = sheet.getRange(2, 1, rows - 1, columns.length);
+  const letter = String.fromCharCode(65 + columns.indexOf('상태'));
+  const status = sheet.getRange(2, columns.indexOf('상태') + 1, rows - 1, 1);
+  const rule = function (value) { return SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$' + letter + '2="' + value + '"'); };
+  sheet.setConditionalFormatRules([
+    rule(STATUS.open).setBackground('#FFE3A3').setRanges([status]).build(),
+    rule(STATUS.done).setBackground('#EEF3E4').setFontColor('#4A6326').setRanges([all]).build(),
+    rule(STATUS.deleted).setBackground('#EFEBE4').setFontColor('#6E604E').setStrikethrough(true).setRanges([all]).build(),
+  ]);
 }
 
 function protect_(sheet, note) {

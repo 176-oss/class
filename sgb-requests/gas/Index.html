@@ -53,15 +53,22 @@ button:disabled { opacity: .55; cursor: default; }
 .students label { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); cursor: pointer; }
 .students label:has(:checked) { background: var(--soft); border-color: var(--primary); }
 .students input { width: 18px; height: 18px; accent-color: var(--primary); margin: 0; }
-.list { list-style: none; margin: 8px 0 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
-.list > li { padding: 14px 20px; border-top: 1px solid var(--line); }
-.list > li:first-child { border-top: 0; }
-.item-head { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; }
-.item-head b { font-weight: 500; }
-.item-head span { font-size: 14px; color: var(--muted); }
-.item-head .state { margin-left: auto; padding: 0 8px; border-radius: 4px; font-size: 12px; background: var(--warn-bg); color: var(--warn); }
-.state.done { background: var(--done-bg) !important; color: var(--done) !important; }
-.state.deleted { background: var(--sunken) !important; color: var(--muted) !important; }
+.list { width: 100%; margin: 8px 0 0; border: 1px solid var(--line-strong); border-collapse: collapse; background: var(--surface); }
+.list th, .list td { border: 1px solid #CFC6B6; padding: 10px 12px; text-align: left; vertical-align: top; }
+.list thead th { background: var(--sunken); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.list .group th { background: var(--primary); color: #fff; font-weight: 500; padding: 6px 12px; }
+.list .group span { color: var(--soft); font-size: 14px; margin-left: 8px; }
+.list .who { width: 112px; } .list .subject { width: 150px; } .list .status { width: 76px; text-align: center; } .list .work { width: 176px; }
+.list .who b, .list .subject b { display: block; font-weight: 500; }
+.list small { display: block; font-size: 14px; color: var(--muted); }
+.list .text { white-space: pre-wrap; }
+.list .after { background: #FFFBF2; }
+.list .none { color: var(--muted); }
+.list .work .row { gap: 6px; }
+.list .work small { margin-top: 6px; }
+.state { display: inline-block; padding: 2px 10px; border-radius: 4px; font-size: 14px; white-space: nowrap; background: var(--warn-bg); color: var(--warn); }
+.state.done { background: var(--done-bg); color: var(--done); }
+.state.deleted { background: var(--sunken); color: var(--muted); }
 .change { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 20px; margin: 8px 0; }
 .change dt { font-size: 12px; color: var(--muted); }
 .change dd { margin: 0; white-space: pre-wrap; }
@@ -79,7 +86,20 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); background: var(--text); color: #fff; border-radius: 8px; padding: 8px 16px; display: flex; align-items: center; gap: 12px; min-height: 48px; }
 #toast button { background: none; border: 0; color: var(--soft); text-decoration: underline; cursor: pointer; min-height: 32px; white-space: nowrap; }
 #toast :focus-visible { outline-color: var(--soft); }
-@media (max-width: 600px) { .change { grid-template-columns: 1fr; } .list > li, .panel { padding: 14px; } .tabs button { padding: 0 12px; } }
+@media (max-width: 760px) {
+  .change { grid-template-columns: 1fr; } .panel { padding: 14px; } .tabs button { padding: 0 12px; }
+  /* 좁은 화면에서는 한 건을 카드 한 장으로 쌓는다 */
+  .list { border: 0; background: none; }
+  .list, .list tbody, .list tr, .list td, .list .group th { display: block; width: auto !important; }
+  .list thead { display: none; }
+  .list .group th { border: 0; border-radius: 8px; margin-top: 16px; }
+  .list tr.item { display: grid; grid-template-columns: 1fr 1fr auto; margin-top: 12px; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: var(--surface); }
+  .list tr.item td { border: 0; border-top: 1px solid #CFC6B6; grid-column: 1 / -1; }
+  .list tr.item .who, .list tr.item .subject, .list tr.item .status { grid-column: auto; border-top: 0; background: var(--sunken); }
+  .list tr.item .subject { border-left: 1px solid #CFC6B6; }
+  .list .text::before { content: attr(data-label); display: block; font-size: 14px; color: var(--muted); }
+  .list tr.more td { border: 1px solid var(--line-strong); border-radius: 8px; margin-top: 4px; }
+}
 </style>
 </head>
 <body>
@@ -298,28 +318,32 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
         }, state.busy[r.id]),
         button('취소', 'plain', function () { state.editing = null; render(); })));
   }
+  function textCell(kind, label, value) {
+    return el('td', { class: 'text ' + kind + (value ? '' : ' none'), 'data-label': label }, value || '(비어 있음)');
+  }
+  // 한 건은 표의 한 줄이다. 고치는 칸과 기록은 바로 아래 줄에 넓게 편다.
   function item(r) {
     const busy = state.busy[r.id];
-    const li = el('li', {}, el('div', { class: 'item-head' },
-      el('b', {}, (r.no + ' ' + r.name).trim() || '학생 없음'),
-      el('span', {}, r.className + '반'),
-      el('span', {}, r.subject || '교과 없음'),
-      el('span', {}, r.teacher ? r.teacher + ' 선생님' : '담당교사 없음'),
-      el('span', { class: 'state' + (r.status === '완료' ? ' done' : r.status === '삭제' ? ' deleted' : '') }, busy ? '저장 중' : r.status)));
-    if (state.editing && state.editing.id === r.id && r.status === '요청') { li.append(editor(r)); return li; }
-    li.append(change(r.before, r.after));
+    const editing = state.editing && state.editing.id === r.id && r.status === '요청';
     const row = el('div', { class: 'row' });
     if (r.status === '요청') {
       row.append(
-        button('완료', 'main', function () { setStatus(r, '완료'); }, busy),
-        button('고치기', '', function () { state.editing = { id: r.id, version: r.version, subject: r.subject, before: r.before, after: r.after }; render(); }, busy),
-        button('삭제', 'plain', function () { setStatus(r, '삭제'); }, busy));
+        button('완료', 'main', function () { setStatus(r, '완료'); }, busy || editing),
+        button('고치기', '', function () { state.editing = { id: r.id, version: r.version, subject: r.subject, before: r.before, after: r.after }; render(); }, busy || editing),
+        button('삭제', 'plain', function () { setStatus(r, '삭제'); }, busy || editing));
     } else {
       row.append(button(r.status === '완료' ? '완료 취소' : '되살리기', '', function () { setStatus(r, '요청'); }, busy));
     }
     row.append(button(state.history[r.id] ? '기록 닫기' : '기록', 'plain', function () { toggleHistory(r); }));
-    row.append(el('span', { class: 'muted' }, r.doneBy ? r.doneAt + ' ' + r.doneBy + ' ' + r.status : (r.at + ' ' + (r.by || '시트에서 가져옴'))));
-    li.append(row);
+    const rows = [el('tr', { class: 'item' },
+      el('td', { class: 'who' }, el('b', {}, r.name || '학생 없음'), el('small', {}, r.no)),
+      el('td', { class: 'subject' }, el('b', {}, r.subject || '교과 없음'), el('small', {}, r.teacher || '담당교사 없음')),
+      el('td', { class: 'status' }, el('span', { class: 'state' + (r.status === '완료' ? ' done' : r.status === '삭제' ? ' deleted' : '') }, busy ? '저장 중' : r.status)),
+      textCell('before', '수정 전', r.before),
+      textCell('after', '수정 후', r.after),
+      el('td', { class: 'work' }, row, r.doneBy ? el('small', {}, r.doneAt + ' ' + r.doneBy) : null))];
+    const more = function (node) { rows.push(el('tr', { class: 'more' }, el('td', { colSpan: 6 }, node))); };
+    if (editing) more(editor(r));
     if (state.history[r.id]) {
       const list = el('ul', { class: 'history' });
       state.history[r.id].forEach(function (h) {
@@ -327,20 +351,34 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
         if (h.action === '내용 고침' && h.before) line.append(el('div', { class: 'muted' }, '고치기 전 내용'), change(h.before.before, h.before.after));
         list.append(line);
       });
-      li.append(list);
+      more(list);
     }
-    return li;
+    return rows;
   }
+  // 반마다 제목 줄을 넣어 나눈다
   function list(node, rows, empty) {
     if (!rows.length) return fill(node, el('p', { class: 'empty' }, empty));
-    const ul = el('ul', { class: 'list' });
-    rows.forEach(function (r) { ul.append(item(r)); });
-    fill(node, ul);
+    const count = {};
+    rows.forEach(function (r) { count[r.className] = (count[r.className] || 0) + 1; });
+    const body = el('tbody', {});
+    let group = null;
+    rows.forEach(function (r) {
+      if (r.className !== group) {
+        group = r.className;
+        body.append(el('tr', { class: 'group' }, el('th', { colSpan: 6, scope: 'colgroup' }, group + '반', el('span', {}, count[group] + '건'))));
+      }
+      item(r).forEach(function (tr) { body.append(tr); });
+    });
+    const head = el('tr', {});
+    [['who', '학생'], ['subject', '교과 / 담당'], ['status', '상태'], ['', '수정 전'], ['', '수정 후'], ['work', '처리']].forEach(function (h) {
+      head.append(el('th', { class: h[0], scope: 'col' }, h[1]));
+    });
+    fill(node, el('table', { class: 'list' }, el('thead', {}, head), body));
   }
   function sorted(rows) {
     const order = { '요청': 0, '완료': 1, '삭제': 2 };
     return rows.slice().sort(function (a, b) {
-      return order[a.status] - order[b.status] || Number(a.no) - Number(b.no) || a.subject.localeCompare(b.subject, 'ko');
+      return a.className.localeCompare(b.className, 'ko', { numeric: true }) || order[a.status] - order[b.status] || Number(a.no) - Number(b.no) || a.subject.localeCompare(b.subject, 'ko');
     });
   }
 
