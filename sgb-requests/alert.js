@@ -23,6 +23,23 @@
     const [id, domain] = app.split('@');
     return 'https://script.google.com/' + (domain ? 'a/macros/' + domain : 'macros') + '/s/' + id + '/exec';
   }
+  // 휴대폰에서는 웹앱으로 바로 보낸다. 아이폰은 다른 페이지 안에 띄운 구글 화면의 로그인을 막고, 이 페이지의 윈도우 알림도 쓸 수 없다.
+  const ua = navigator.userAgent;
+  const PHONE = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1); // 아이패드는 맥이라고 알린다
+  const KAKAO = /KAKAOTALK/i.test(ua);
+  function openOnPhone(app) {
+    if (!KAKAO) { location.replace(address(app)); return; }
+    // 카카오톡 안의 브라우저에서는 구글 로그인이 막혀서 휴대폰의 기본 브라우저로 연다.
+    const outside = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.origin + location.pathname + '#' + app);
+    $('setup').hidden = true;
+    $('bar').hidden = false;
+    $('status').textContent = '카카오톡 안에서는 구글 로그인이 되지 않습니다. 크롬이나 사파리에서 여세요.';
+    $('direct').textContent = '다른 브라우저로 열기';
+    $('direct').href = outside;
+    $('direct').removeAttribute('target');
+    $('direct').hidden = false;
+    location.href = outside;
+  }
   function saved() { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } }
   function save(app) { try { localStorage.setItem(KEY, app); } catch { /* 저장이 막힌 브라우저 */ } }
 
@@ -34,6 +51,7 @@
     open(app);
   }
   function open(app) {
+    if (PHONE) { openOnPhone(app); return; }
     state.app = app;
     $('setup').hidden = true;
     $('bar').hidden = false;
