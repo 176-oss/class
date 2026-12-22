@@ -6,7 +6,7 @@
   const KEY = 'sgb.requests.app';
   const TITLE = '생기부 수정요청';
   const LOCAL = location.hostname === 'localhost';
-  const state = { app: '', open: null, fresh: 0, signedIn: false, heard: 0, frame: null, inner: null, pip: null, on: false, login: false };
+  const state = { app: '', open: null, fresh: 0, signedIn: false, heard: 0, frame: null, inner: null, pip: null, on: false, login: false, asked: false };
 
   // ---------- 웹앱 주소 ----------
   // 저장하는 것은 배포 번호(와 학교 도메인)뿐이고 주소는 여기서 만든다. 그래서 구글 Apps Script가 아닌 주소는 열리지 않는다.
@@ -65,7 +65,9 @@
     render();
   }
   // 구글에 로그인하지 않은 브라우저에서는 안쪽 틀에 '오류 401'이 나온다. 구글이 틀 안에서는 로그인 화면을 보여 주지 않기 때문이다.
-  // 새 탭에서 로그인하고 이 탭으로 돌아오면 안쪽 웹앱을 다시 연다.
+  // 새 탭에서 로그인하고 이 탭으로 돌아오면 안쪽 웹앱을 다시 연다. 웹앱 주소로 보내면 똑같이 생긴 화면이 새 탭에 열려서
+  // 알림이 오지 않는 그 탭을 쓰게 되므로, 로그인한 뒤에는 구글 첫 화면이 나오게 한다.
+  const LOGIN = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent('https://www.google.com/');
   $('direct').addEventListener('click', () => { state.login = true; });
   function retry() {
     if (!state.login || state.inner || !state.frame || document.visibilityState !== 'visible') return;
@@ -138,6 +140,8 @@
   window.addEventListener('focus', seen);
   document.addEventListener('visibilitychange', seen);
   $('allow').addEventListener('click', async () => {
+    state.asked = true;
+    render();
     const answer = await Notification.requestPermission();
     render();
     if (answer === 'granted') new Notification('알림을 켰습니다', { body: '새 수정 요청이 오면 이렇게 알려 드립니다.', tag: 'sgb-requests', icon: draw(null, false) });
@@ -192,11 +196,13 @@
       : !state.signedIn ? '이름과 입장 코드를 넣으면 새 요청을 알려 드립니다.'
         : p === 'granted' ? '알림이 켜져 있습니다. 이 탭을 닫으면 알림도 멈춥니다.'
           : p === 'denied' ? '알림이 차단되어 있습니다. 주소창 왼쪽 아이콘을 눌러 알림을 허용하세요.'
-            : p === 'default' ? '알림을 켜면 다른 창을 보고 있어도 새 요청을 알 수 있습니다.' : '이 브라우저에서는 탭 제목으로만 알려 드립니다.';
+            : p === 'default' && state.asked ? '허용을 묻는 창이 안 보이면 주소창의 종 아이콘을 눌러 알림을 허용하세요.'
+              : p === 'default' ? '알림을 켜면 다른 창을 보고 있어도 새 요청을 알 수 있습니다.' : '이 브라우저에서는 탭 제목으로만 알려 드립니다.';
     if ($('status').textContent !== text) $('status').textContent = text;
     $('status').classList.toggle('bad', bad || (state.signedIn && p === 'denied'));
     $('direct').hidden = !bad;
     $('direct').textContent = state.inner ? '새 탭에서 열기' : '구글 로그인';
+    $('direct').href = state.inner ? address(state.app) : LOGIN;
     $('allow').hidden = p !== 'default' || (bad && !state.inner);
     $('mini').hidden = !('documentPictureInPicture' in window) || !state.signedIn || !!state.pip;
     paint();
