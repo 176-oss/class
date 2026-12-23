@@ -77,7 +77,7 @@
 | `forbidden-<id>` | `forbidden.json` 항목별 | 항목별 |
 | `forbidden-school-word` (설정의 학교 이름, 고등학교) | 오류 | 고 19 |
 | `too-long` (엑셀 셀 5,000자 넘음) | 오류 | - |
-| `ai-spelling`, `ai-area`, `ai-listing`, `ai-rewrite` | 확인 | AI |
+| `ai-spelling`, `ai-listing` | 확인 | AI |
 
 유사도는 글자 두 개 묶음의 다이스 계수(공백·문장부호 무시). 같은 항목(세특은 같은 과목) 안에서만 비교한다.
 
@@ -118,8 +118,8 @@ localStorage `sgb-handoff` =
 
 - 주소 상수 `https://generativelanguage.googleapis.com/v1beta/models/{모델}:generateContent` 하나. 모델 이름은 `^[a-z0-9][a-z0-9.\-]{1,60}$`. 키는 `x-goog-api-key` 헤더.
 - 보내는 것: `{ 학교급, 항목, 과목, 점검할_자료 }`. 명단 이름(성까지 쓴 이름, 세 글자 이름의 이름 부분 + 조사)은 '학생'으로 가린다. 가린 뒤에도 이름이 남아 있으면 보내지 않는다. 학번은 보내지 않는다.
-- 받는 것(JSON): `spelling[{original, suggestion, reason}]`, `area[{original, reason, moveTo}]`, `listing[{original, reason}]`, `rewrites[{original, suggestion}]`. 각 30개까지, `original`은 보낸 글에 그대로 있어야 하고(위치를 주면 범위 안이어야 함) 400자 이하, `suggestion` 1,000자 이하, `moveTo`는 항목 이름 중 하나. 틀리면 그 항목을 버린다.
-- 수정 문구는 `checkText`를 다시 통과(오류 없음, 바꾼 글이 한도 안)해야 [적용]이 생긴다. 아니면 '자동 제안 없음'.
+- 받는 것(JSON): `spelling[{original, suggestion, reason}]`, `listing[{original, reason}]`. 각 30개까지, `original`은 보낸 글에 그대로 있어야 하고(위치를 주면 범위 안이어야 함) 400자 이하, `suggestion` 1,000자 이하, `moveTo`는 항목 이름 중 하나. 틀리면 그 항목을 버린다.
+- 맞춤법 제안은 `checkText`를 다시 통과(오류 없음, 바꾼 글이 한도 안)해야 [적용]이 생긴다. 아니면 '자동 제안 없음'.
 - 처음 AI 제안을 적용할 때 '학생의 실제 활동과 맞는지 확인했습니다'에 표시해야 한다 (중 19, 고 19).
 - 모델 목록 순서대로, 429·5xx·모델 없음이면 다음 모델. 35초 제한. 글이 바뀌면 AI 결과는 위치가 틀어지므로 지운다.
 - 개발용 가짜 AI(설정 > 개발용)는 호출 없이 정해진 모양의 답을 만든다.
@@ -166,3 +166,6 @@ localStorage `sgb-handoff` =
 - 'AI 점검 쓰기'(`settings.aiOn`)는 시작 화면에서 고른다. 설정에는 키와 모델만.
 - 점검기 -> 작성기 되돌려 보내기를 뺐다: 결과의 [작성 도우미로 보내기](`groupsForWriter`)와 상세의 [작성 도우미에서 고치기](`writeHandoff`, 작성기는 원래 읽지 않았음), 작성기의 받는 쪽(`handoff-ui.js`, `planReturn`). 작성기 -> 점검기 [점검기로 보내기]는 그대로.
 - 머리 줄은 작성기처럼 화면 위에 붙고(sticky), 탭(시작·결과·설정)은 '작성 | 점검' 바로 오른쪽에 둔다.
+
+## 14. AI 지적 줄이기 (2026-12-23)
+- '확인 필요'가 너무 많아져서 AI의 영역 적합성(`ai-area`)과 수정 문구(`ai-rewrite`)를 뺐다. AI에 묻지도 않고, 답에 들어 있어도 버린다. 맞춤법(`ai-spelling`)과 나열식(`ai-listing`)만 남는다.
