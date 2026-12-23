@@ -52,6 +52,29 @@ export function findHeader(rows) {
   return null;
 }
 
+const squash = (v) => cell(v).replace(/\s/g, '');
+/** 머리글 줄마다 { 열 종류: 그 칸의 글 } (두 줄 머리글이면 칸이 실제로 있는 줄에) */
+function headerLabels(rows, head) {
+  return head.rows.map((i) => {
+    const labels = {};
+    for (const [k, c] of Object.entries(head.cols)) { const t = squash((rows[i] || [])[c]); if (t && has(t, k === 'id' ? [...HEAD.id, ...HEAD.num] : HEAD[k])) labels[k] = t; }
+    return labels;
+  });
+}
+/** 되풀이된 머리글 줄이면 그 줄에서의 열 위치 { 종류: 열 }, 아니면 null. 과목이 바뀌며 표가 옆으로 밀린 나이스 엑셀용 */
+function repeatedHeader(row, lines) {
+  const cells = (row || []).map(squash);
+  for (const labels of lines) {
+    const keys = Object.keys(labels);
+    if (keys.length < 2) continue;
+    const cols = {};
+    for (const k of keys) cols[k] = cells.indexOf(labels[k]);
+    if (keys.every((k) => cols[k] >= 0)) return cols;
+  }
+  return null;
+}
+const LOST_CHARS = 40; // 읽지 않은 칸에 이만큼 긴 글이 있으면 빠진 글로 보고 알림
+
 /** 줄마다 나뉜 창체 영역 이름 -> 점검 항목 */
 function rowArea(v) {
   const s = cell(v).replace(/[\s·ㆍ･_]/g, '');
@@ -103,12 +126,15 @@ export function parseSheets(sheets) {
     if (!head) { problems.push(`'${sh.name}' 시트에서 머리글(학번·이름·내용)을 찾지 못함`); continue; }
     const guess = areaFromSheetName(sh.name) || areaFromHeader(rows, head);
     // 나이스 인쇄용 엑셀(쪽마다 머리글·쪽 번호가 되풀이됨)도 읽는다:
-    // - 되풀이되는 머리글 줄은 건너뜀
+    // - 되풀이되는 머리글 줄은 건너뛰되, 열 위치가 달라졌으면(뒤쪽 과목의 표가 옆으로 밀림) 그 줄부터 새 위치로 읽음
     // - 번호·이름이 빈 줄은 앞 학생으로 봄 (쪽이 바뀌어 글이 이어지는 줄, 창체의 다음 영역 줄)
     // - 같은 학생·같은 영역·같은 과목이 바로 이어지면(쪽이 바뀌며 번호·이름이 다시 나온 줄) 글을 그대로 이어 붙임
     // - 영역 칸이 있고 영역이 여럿이면 영역마다 묶음을 나눔 (창체: 자율, 동아리, 진로)
     const headKey = (row) => ['id', 'name', 'text', 'area'].map((k) => (head.cols[k] == null ? '' : cell((row || [])[head.cols[k]]).replace(/\s/g, ''))).join('|');
     const headSigs = new Set(head.rows.map((i) => headKey(rows[i])));
+    const lines = headerLabels(rows, head);
+    const cols = { ...head.cols };
+    let lost = 0;
     const out = [];
     let joined = 0;
     let cur = null; // { id, name }
@@ -116,14 +142,17 @@ export function parseSheets(sheets) {
     let area = null;
     for (let r = head.row + 1; r < rows.length; r++) {
       const row = rows[r] || [];
+      const again = repeatedHeader(row, lines);
+      if (again) { Object.assign(cols, again); continue; }
       if (headSigs.has(headKey(row))) continue;
-      const get = (k) => (head.cols[k] == null ? '' : cell(row[head.cols[k]]).trim());
+      const get = (k) => (cols[k] == null ? '' : cell(row[cols[k]]).trim());
       const id = get('id'), name = get('name');
-      const raw = head.cols.text == null ? '' : cell(row[head.cols.text]).replace(/\r\n?/g, '\n');
-      const a = head.cols.area == null ? null : rowArea(get('area'));
+      const raw = cols.text == null ? '' : cell(row[cols.text]).replace(/\r\n?/g, '\n');
+      const a = cols.area == null ? null : rowArea(get('area'));
+      if (!raw.trim() && row.some((v) => cell(v).trim().length >= LOST_CHARS)) lost += 1;
       if (!id && !name && !raw.trim() && !a) continue;
       if (id || name) {
-        if (!cur || cur.id !== id || cur.name !== name) { cur = { id, name }; if (head.cols.area != null) area = null; }
+        if (!cur || cur.id !== id || cur.name !== name) { cur = { id, name }; if (cols.area != null) area = null; }
       }
       if (get('subject')) subject = get('subject');
       if (a) area = a;
@@ -142,6 +171,7 @@ export function parseSheets(sheets) {
       out.push({ studentId: (known ? cur.id : id).slice(0, 20), name: (known ? cur.name : name).slice(0, 30), subject: (subject || guess?.subject || '').slice(0, 40), subjectKey: subject, area, raw, parts: 1 });
       if (!known) cur = null;
     }
+    if (lost) problems.push(`'${String(sh.name).slice(0, 40)}' 시트에 읽지 못한 긴 글이 ${lost}줄 있음 (내용 칸이 아닌 곳에 있음). 엑셀에서 열 위치를 확인해 주세요`);
     for (const x of out) {
       let text = x.raw;
       let tooLong = false;
