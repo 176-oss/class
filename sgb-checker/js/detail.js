@@ -1,14 +1,11 @@
-// 학생 한 명 상세: 원문 밑줄, 지적 목록([적용] [예외 처리] [그대로 둠]), [정리], [되돌리기], 전후 비교, AI 점검, 작성 도우미로 보내기.
+// 학생 한 명 상세: 원문 밑줄, 지적 목록([적용] [예외 처리] [그대로 둠]), [정리], [되돌리기], 전후 비교, 작성 도우미로 보내기.
 import { h } from './dom.js';
-import { S, settings, keys, skipModels, itemCtx, issuesOf, statusOf, setText, undo, areaLabel, STATUS_LABEL, LEVEL_LABEL } from './state.js';
+import { S, itemCtx, issuesOf, statusOf, setText, undo, areaLabel, STATUS_LABEL, LEVEL_LABEL } from './state.js';
 import { applyFix, tidy, diff } from '../rules/fix.js';
 import { byteLength } from '../rules/bytes.js';
-import { finish } from '../rules/check.js';
-import { aiReview, AiError } from './ai.js';
 import { announce, ask, confirmBox, badge } from './ui.js';
 
 let mode = 'detail'; // 'detail' | 'compare'
-let aiBusy = false;
 
 const EXCEPT_REASONS = ['교육관련기관임', '고유명사임', '학교 기준상 허용', '직접 입력'];
 
@@ -79,21 +76,6 @@ export function renderDetail(it, { go, render }) {
     after('예외 처리했습니다. 보고서에 사유가 남습니다.');
   }
 
-  async function runAi() {
-    const k = keys.read();
-    if (!k) { await confirmBox('API 키가 없습니다', '설정에서 Gemini API 키를 넣어 주세요. 작성 도우미에서 넣은 키가 있으면 저절로 씁니다.', '확인'); return; }
-    aiBusy = true; render(); announce('AI로 점검하는 중입니다.');
-    try {
-      const raw = await aiReview(it.current, itemCtx(it), { apiKey: k.key, models: settings.models, auto: settings.modelsAuto, skip: skipModels(k.key), fake: settings.fakeAi });
-      it.ai = raw.map((i) => finish(i, it.current, S.school));
-      it.aiNote = it.ai.length ? '' : 'AI가 더 찾은 문제가 없습니다.';
-    } catch (e) {
-      it.aiNote = e instanceof AiError ? e.message : '알 수 없는 문제가 생겼습니다.';
-    }
-    aiBusy = false;
-    after(it.aiNote || `AI 지적 ${it.ai.length}개를 더했습니다.`);
-  }
-
   function issueCard(i) {
     const lv = i.level === 'error' ? 'error' : 'warn';
     const canFix = typeof i.fix === 'string' && !i.off;
@@ -120,8 +102,7 @@ export function renderDetail(it, { go, render }) {
   const toolbar = h('div', { class: 'row' },
     h('button', { type: 'button', class: 'btn', disabled: !tidyCount, onclick: () => { setText(it, tidy(it.current, on)); after(`연속 공백, 깨짐 문자, 날짜 형식 ${tidyCount}곳을 정리했습니다.`); } }, `정리 (${tidyCount})`),
     h('button', { type: 'button', class: 'btn', disabled: !it.history.length, onclick: () => { undo(it); after('한 단계 되돌렸습니다.'); } }, '되돌리기'),
-    h('button', { type: 'button', class: 'btn', 'aria-pressed': String(mode === 'compare'), onclick: () => { mode = mode === 'compare' ? 'detail' : 'compare'; render(); } }, '전후 비교'),
-    settings.aiOn ? h('button', { type: 'button', class: 'btn', disabled: aiBusy || !it.current.trim(), onclick: runAi }, aiBusy ? 'AI 점검 중' : 'AI로 점검') : null);
+    h('button', { type: 'button', class: 'btn', 'aria-pressed': String(mode === 'compare'), onclick: () => { mode = mode === 'compare' ? 'detail' : 'compare'; render(); } }, '전후 비교'));
 
   let body;
   if (mode === 'compare') {
@@ -143,7 +124,6 @@ export function renderDetail(it, { go, render }) {
         h('div', { class: 'legend' }, h('span', null, h('mark', { class: 'm-error' }, '오류'), ' 굵은 실선'), h('span', null, h('mark', { class: 'm-warn' }, '확인 필요'), ' 점선'))),
       h('section', { 'aria-labelledby': 'iss-h' },
         h('h3', { id: 'iss-h' }, `지적 ${on.length}개`),
-        it.aiNote ? h('p', { class: 'alert', role: 'status' }, it.aiNote) : null,
         on.length ? h('ul', { class: 'issues' }, on.map(issueCard)) : h('p', { class: 'muted' }, '남은 지적이 없습니다.'),
         off.length ? h('details', null, h('summary', `처리한 지적 ${off.length}개`), h('ul', { class: 'issues' }, off.map(issueCard))) : null));
   }

@@ -37,10 +37,6 @@ export const RULES = {
   'repeat-sentence': { label: '반복 문장 (3명 이상)', basis: { mid: '중 77', high: '고 82' } },
   'common-sum': { label: '공통과목 1·2 합산 초과', basis: { high: '고 208' } },
   'forbidden-school-word': { label: '학교를 알 수 있는 내용', basis: { high: '고 19' } },
-  'ai-spelling': { label: '맞춤법·띄어쓰기 (AI)', basis: { mid: '-', high: '-' } },
-  'ai-area': { label: '영역 적합성 (AI)', basis: { mid: '중 77', high: '고 82' } },
-  'ai-listing': { label: '나열식 (AI)', basis: { mid: '중 77', high: '고 82' } },
-  'ai-rewrite': { label: '수정 문구 (AI)', basis: { mid: '중 19', high: '고 19' } },
 };
 for (const e of FORBIDDEN) RULES[`forbidden-${e.id}`] = { label: e.label, basis: e.basis };
 

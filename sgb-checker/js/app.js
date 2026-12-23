@@ -1,9 +1,6 @@
 // 생기부 점검기 화면: 시작, 결과 목록, 보고서. 상세는 detail.js, 설정은 settings.js.
 import { h, clear, labelTableCells } from './dom.js';
-import { S, recheck, loadGroups, statusOf, activeIssues, issuesOf, areaLabel, STATUS_LABEL, LEVEL_LABEL, settings, saveSettings, keys, itemCtx, skipModels } from './state.js';
-import { aiReview, AiError } from './ai.js';
-import { runAiAll } from './ai-batch.js';
-import { finish } from '../rules/check.js';
+import { S, recheck, loadGroups, statusOf, activeIssues, issuesOf, areaLabel, STATUS_LABEL, LEVEL_LABEL, settings } from './state.js';
 import { readWorkbook, parseSheets, parseTsv, SheetError } from './sheet.js';
 import { buildReport, reportFile } from './report.js';
 import { areasFor, areaById } from '../rules/areas.js';
@@ -12,7 +9,6 @@ import { takeBatch, BATCH_KEY } from '../shared/handoff-batch.js';
 import { announce, ask, confirmBox, download, badge, enableDrop } from './ui.js';
 import { renderDetail } from './detail.js';
 import { eventCard } from './events-card.js';
-import { setupDialog } from './setup.js';
 import { renderSettings } from './settings.js';
 
 const main = document.getElementById('main');
@@ -61,8 +57,7 @@ function startView() {
     notice(),
     h('section', { class: 'card stack', 'aria-labelledby': 's2' },
       h('h3', { id: 's2' }, '1. 점검 기준'),
-      h('p', { class: 'muted' }, `${S.school === 'high' ? '고등학교' : '중학교'} 기준으로 점검합니다. `, h('button', { type: 'button', class: 'btn', onclick: () => go('settings') }, '설정에서 학교급 바꾸기')),
-      aiChoice()),
+      h('p', { class: 'muted' }, `${S.school === 'high' ? '고등학교' : '중학교'} 기준으로 점검합니다. `, h('button', { type: 'button', class: 'btn', onclick: () => go('settings') }, '설정에서 학교급 바꾸기'))),
     h('section', { class: 'card stack', 'aria-labelledby': 's3' },
       h('h3', { id: 's3' }, '2. 글 넣기'),
       fileField,
@@ -72,18 +67,6 @@ function startView() {
       h('div', null, h('button', { type: 'button', class: 'btn btn-primary', onclick: onPaste }, '점검하기'))),
     eventCard({ render }),
   );
-}
-
-// AI 점검 쓰기 (맞춤법, 영역 적합성, 나열식, 수정 문구). 키와 모델은 설정에서
-function aiChoice() {
-  const noKey = !keys.read() && !settings.fakeAi;
-  return h('div', { class: 'stack' },
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-on', checked: settings.aiOn, onchange: (e) => {
-      settings.aiOn = e.target.checked; saveSettings(); render(); announce(settings.aiOn ? 'AI 점검을 켰습니다.' : 'AI 점검을 껐습니다.');
-      document.getElementById('ai-on')?.focus();
-    } }), 'AI 점검도 쓰기 (맞춤법, 영역 적합성, 나열식)'),
-    settings.aiOn ? h('p', { class: 'alert alert-warn' }, '학교 개인정보 지침을 확인한 뒤 쓰세요. 학번과 이름은 보내지 않고, 글 안의 명단 이름은 \'학생\'으로 가려서 보냅니다. 결과의 학생 상세에서 [AI로 점검]을 누르면 봅니다.') : null,
-    settings.aiOn && noKey ? h('p', null, 'API 키가 없습니다. ', h('button', { type: 'button', class: 'btn', onclick: () => go('settings') }, '설정에서 키 넣기')) : null);
 }
 
 const MAX_FILES = 20;
@@ -183,71 +166,6 @@ function startCheck(groups) {
   S.notice = null;
   announce(`${S.items.length}명의 글을 점검했습니다.`);
   go('results');
-  startAiAll();
-}
-
-// ---------- AI 점검 (켜져 있으면 점검하기 뒤에 모든 학생을 저절로) ----------
-let aiJob = null; // { running, done, total, failed, stop, note, noKey, gen }
-let aiGen = 0;
-function startAiAll() {
-  if (!settings.aiOn || aiJob?.running) return;
-  const k = keys.read();
-  const list = S.items.filter((it) => it.current.trim());
-  if (!list.length) return;
-  if (!k) { aiJob = { noKey: true }; render(); return; }
-  const gen = ++aiGen;
-  aiJob = { running: true, done: 0, total: list.length, failed: 0, stop: false, note: '', gen };
-  paintAi();
-  announce(`${list.length}명의 글을 AI로 점검합니다.`);
-  const skip = skipModels(k.key);
-  const review = async (it) => {
-    const text = it.current;
-    try {
-      const raw = await aiReview(text, itemCtx(it), { apiKey: k.key, models: settings.models, auto: settings.modelsAuto, skip, fake: settings.fakeAi });
-      if (it.current !== text || gen !== aiGen) return; // 그사이 글을 고쳤거나 새로 점검함
-      it.ai = raw.map((i) => finish(i, text, S.school));
-      it.aiNote = it.ai.length ? '' : 'AI가 더 찾은 문제가 없습니다.';
-    } catch (e) {
-      if (gen === aiGen) it.aiNote = e instanceof AiError ? e.message : '알 수 없는 문제가 생겼습니다.';
-      throw e;
-    }
-  };
-  runAiAll(list, review, {
-    concurrency: settings.aiConcurrency,
-    isStopped: () => aiJob?.gen !== gen || aiJob.stop,
-    onProgress: (p) => { if (aiJob?.gen === gen) { Object.assign(aiJob, p); paintAi(); } },
-  }).then((r) => {
-    if (aiJob?.gen !== gen) return;
-    const n = S.items.reduce((a, it) => a + it.ai.length, 0);
-    aiJob = { running: false, done: r.done, total: r.total, failed: r.failed, gen,
-      note: r.fatal ? `AI 점검을 멈췄습니다: ${r.fatal.message}`
-        : `AI 점검을 ${r.stopped ? '멈췄습니다' : '마쳤습니다'}: ${r.done}명 중 ${r.done - r.failed}명 점검, AI 지적 ${n}개.${r.failed ? ` ${r.failed}명은 답을 받지 못했습니다(학생 상세에서 [AI로 점검]으로 다시).` : ''}` };
-    render();
-    announce(aiJob.note);
-  });
-}
-/** 진행 막대만 다시 그림 (학생 상세에서 고치는 중인 글과 포커스를 건드리지 않음) */
-function paintAi() {
-  const box = document.getElementById('ai-batch');
-  if (box) box.replaceWith(aiBox()); else if (S.view === 'results' || S.view === 'detail') render();
-}
-function aiBox() {
-  if (!settings.aiOn) return h('div', { id: 'ai-batch', hidden: true });
-  if (aiJob?.noKey) {
-    return h('div', { id: 'ai-batch', class: 'alert alert-warn row', role: 'status' },
-      h('span', 'AI 점검이 켜져 있지만 API 키가 없어 규칙 점검만 했습니다.'),
-      h('button', { type: 'button', class: 'btn btn-sm', onclick: () => go('settings') }, '설정에서 키 넣기'));
-  }
-  if (aiJob?.running) {
-    return h('div', { id: 'ai-batch', class: 'alert row', role: 'status' },
-      h('span', `AI 점검 중 ${aiJob.done}/${aiJob.total}명${aiJob.failed ? ` (답 못 받음 ${aiJob.failed})` : ''}`),
-      h('progress', { max: String(aiJob.total), value: String(aiJob.done), 'aria-label': 'AI 점검 진행' }),
-      h('button', { type: 'button', class: 'btn btn-sm', disabled: aiJob.stop, onclick: () => { aiJob.stop = true; paintAi(); announce('남은 학생은 AI로 보내지 않습니다.'); } }, aiJob.stop ? '멈추는 중' : '멈추기'));
-  }
-  const n = S.items.filter((it) => it.current.trim()).length;
-  return h('div', { id: 'ai-batch', class: 'row' },
-    aiJob?.note ? h('span', { class: 'muted', role: 'status' }, aiJob.note) : null,
-    h('button', { type: 'button', class: 'btn btn-sm', disabled: !n, onclick: () => { aiJob = null; startAiAll(); } }, aiJob?.note ? `AI로 모두 다시 점검 (${n}명)` : `AI로 모두 점검 (${n}명)`));
 }
 
 // ---------- 결과 ----------
@@ -309,7 +227,6 @@ function resultsView() {
     h('div', { class: 'row' }, h('h2', `결과 (${S.items.length}명)`),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: downloadReport }, '보고서 내려받기')),
     notice(),
-    aiBox(),
     top.length ? h('p', { class: 'muted' }, '많이 나온 지적: ', top.map(([l, n]) => `${l} ${n}건`).join(', ')) : null,
     h('div', { class: 'row' },
       groups.size > 1 ? h('div', { class: 'chips', role: 'group', 'aria-label': '보는 항목' },
@@ -378,5 +295,3 @@ try {
 } catch { /* 저장소를 못 쓰면 넘어감 */ }
 if (!window.XLSX) S.notice = { kind: 'error', text: '엑셀 도구를 불러오지 못했습니다. 붙여넣기는 쓸 수 있습니다.' };
 if (!gotBatch) render();
-// 처음 들어올 때 API 키가 없으면 시작 준비 팝업 (작성 도우미와 같은 방식)
-setTimeout(() => setupDialog({ render }), 0);

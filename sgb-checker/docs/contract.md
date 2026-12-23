@@ -12,11 +12,9 @@
 | `rules/forbidden.js` + `rules/data/forbidden.json` | 금지 내용 (학교급·항목·과목별) | 없음 |
 | `rules/check.js` | 입구: `checkText(text, ctx)`, `checkClass(rows, ctx)`, 규칙 이름표 `RULES`, `finish` | 없음 |
 | `rules/fix.js` | `applyFix`, `tidy`([정리]), `diff`(전후 비교) | 없음 |
-| `shared/key-store.js` | Gemini 키 함께 쓰기 (5절) | 없음 |
 | `shared/handoff.js` | 작성 도우미와 글 주고받기 (6절) | 없음 |
 | `js/sheet.js` | 엑셀·CSV·붙여넣기 읽기 (XLSX 주입) | 없음 |
 | `js/report.js` | 보고서 표와 xlsx 파일 (XLSX 주입) | 없음 |
-| `js/ai.js` | 이름 가림, 프롬프트, Gemini 호출, 응답 검사, 재점검, 가짜 AI | 없음 |
 | `js/state.js` | 설정(localStorage), 학생 목록(메모리), 다시 점검, 상태 | localStorage만 |
 | `js/app.js`, `js/detail.js`, `js/settings.js`, `js/ui.js`, `js/dom.js` | 화면 | 있음 |
 
@@ -35,7 +33,7 @@
 
 ### 학생 한 명 (메모리에만)
 ```js
-{ key, studentId, name, area, subject, original, current, history: [이전 글], excepted: Map(지적 key -> 사유), dismissed: Set(지적 key), ai: [AI 지적], aiNote, tooLong }
+{ key, studentId, name, area, subject, original, current, history: [이전 글], excepted: Map(지적 key -> 사유), dismissed: Set(지적 key), tooLong }
 ```
 
 ### 지적 하나
@@ -49,7 +47,6 @@
   fix?,                                       // 바꿀 문장 (start~end를 이 글로). ''이면 지움
   hint?,                                      // 금지 내용의 바꿀 방향
   needsConfirm?,                              // 연도 없는 날짜처럼 적용 전에 확인
-  ai?, noFix?,                                // AI 지적, AI 문구가 재점검을 통과하지 못함
   key                                         // `${ruleId}|${text}`. 예외 처리·그대로 둠을 글이 바뀌어도 유지
 }
 ```
@@ -77,7 +74,6 @@
 | `forbidden-<id>` | `forbidden.json` 항목별 | 항목별 |
 | `forbidden-school-word` (설정의 학교 이름, 고등학교) | 오류 | 고 19 |
 | `too-long` (엑셀 셀 5,000자 넘음) | 오류 | - |
-| `ai-spelling`, `ai-area`, `ai-listing`, `ai-rewrite` | 확인 | AI |
 
 유사도는 글자 두 개 묶음의 다이스 계수(공백·문장부호 무시). 같은 항목(세특은 같은 과목) 안에서만 비교한다.
 
@@ -86,15 +82,9 @@
 예외어와 겹치는 곳은 지적하지 않는다 (예: '대회의실', '인상을 받', '방과후학교스포츠클럽'). 영문 낱말은 앞뒤가 영문·숫자가 아닐 때만 찾는다.
 교육관련기관 예외: 교육부 소속기관 6곳(중 19, 고 19)과 이름에 '교육청', '교육지원청'이 들어간 기관. 시도교육청 직속기관 목록([참고자료 4], 고 [참고자료 5])은 받은 PDF에 들어 있지 않아 넣지 않았다. 그래서 기관명은 '확인'으로만 표시하고 선생님이 [예외 처리]를 고른다.
 
-## 5. API 키 함께 쓰기 (기획서 10-1절)
+## 5. API 키 함께 쓰기 (2026-12-23에 뺌)
 
-- **공용 자리**: localStorage `class:gemini-key` = `{"key": "...", "savedBy": "textgenerator-v2" | "sgb-checker", "savedAt": 밀리초}`.
-- **작성 도우미의 지금 자리 (2026-11-08 확인)**: localStorage `sgb-v2-api-key` = 키 문자열 그대로. `textgenerator-v2/js/store.js` 9행 `KEY_STORAGE_NAME`, 486~509행 `loadKeyFromStorage`, `setApiKey(key, 'local' | 'session')`, `clearApiKey`. '이번에만'이면 메모리에만 두고 이 자리를 지운다. 드라이브에 키를 저장하는 기능은 IndexedDB의 `secrets`(드라이브 동기화용)이며 점검기는 읽지 않는다.
-- **찾는 순서**: 이번에만 쓰는 키(메모리) -> 공용 자리 -> 작성 도우미 자리. 작성 도우미 자리에서 찾으면 공용 자리에 `savedBy: 'textgenerator-v2'`로 복사한다. 작성 도우미 자리는 읽기만 한다.
-- **형식 검사**: 키는 공백 없는 30~100자, `savedBy`는 두 값 중 하나, `savedAt`은 숫자. 틀리면 없는 것으로 본다(지우지 않음).
-- **지우기**: 공용 자리만 지운다. 작성 도우미 자리에 키가 남아 있으면 '작성 도우미 설정에 키가 남아 있습니다'라고 알리고, 그 키의 끝 4자리를 `sgb-checker:skip-legacy-key`에 적어 같은 키를 다시 복사해 오지 않는다. 작성 도우미에 다른 키를 넣으면 다시 가져온다. 점검기에서 키를 저장하면 이 표시를 지운다.
-- 화면에는 끝 4자리만(`****1234`). 키는 콘솔, 오류 메시지, 보고서에 넣지 않는다.
-- 후속 작업(프롬프트 C)에서 작성 도우미가 공용 자리를 읽고 쓰게 바뀌면 `LEGACY_KEYS`는 비어도 된다.
+14절을 본다.
 
 ## 6. 작성 도우미와 글 주고받기 (`sgb-handoff`)
 
@@ -114,15 +104,9 @@ localStorage `sgb-handoff` =
 - 제한: `.xlsx .xls .csv`, 5MB, 시트 30개, 모든 시트 행 합계 3,000개, 셀 5,000자(넘으면 잘라서 '너무 김'). 값만 읽는다 (`cellFormula: false, cellHTML: false, cellStyles: false`). 정해진 열만 꺼내 새 객체를 만든다. CSV는 UTF-8, 아니면 EUC-KR.
 - 보고서: 시트 `요약`, `학생별`, `수정본`. 모든 셀을 문자열 셀(`t: 's'`)로 쓴다. CSV 내보내기는 없다.
 
-## 8. AI
+## 8. AI (2026-12-23에 뺌)
 
-- 주소 상수 `https://generativelanguage.googleapis.com/v1beta/models/{모델}:generateContent` 하나. 모델 이름은 `^[a-z0-9][a-z0-9.\-]{1,60}$`. 키는 `x-goog-api-key` 헤더.
-- 보내는 것: `{ 학교급, 항목, 과목, 점검할_자료 }`. 명단 이름(성까지 쓴 이름, 세 글자 이름의 이름 부분 + 조사)은 '학생'으로 가린다. 가린 뒤에도 이름이 남아 있으면 보내지 않는다. 학번은 보내지 않는다.
-- 받는 것(JSON): `spelling[{original, suggestion, reason}]`, `area[{original, reason, moveTo}]`, `listing[{original, reason}]`, `rewrites[{original, suggestion}]`. 각 30개까지, `original`은 보낸 글에 그대로 있어야 하고(위치를 주면 범위 안이어야 함) 400자 이하, `suggestion` 1,000자 이하, `moveTo`는 항목 이름 중 하나. 틀리면 그 항목을 버린다.
-- 수정 문구는 `checkText`를 다시 통과(오류 없음, 바꾼 글이 한도 안)해야 [적용]이 생긴다. 아니면 '자동 제안 없음'.
-- 처음 AI 제안을 적용할 때 '학생의 실제 활동과 맞는지 확인했습니다'에 표시해야 한다 (중 19, 고 19).
-- 모델 목록 순서대로, 429·5xx·모델 없음이면 다음 모델. 35초 제한. 글이 바뀌면 AI 결과는 위치가 틀어지므로 지운다.
-- 개발용 가짜 AI(설정 > 개발용)는 호출 없이 정해진 모양의 답을 만든다.
+14절을 본다.
 
 ## 9. 기획서와 원문이 다른 곳
 
@@ -148,8 +132,6 @@ localStorage `sgb-handoff` =
 - 번호·기호 문단 구분은 기재요령이 '지양'이라고 쓰지만 '오류'로 둔다 (고칠 것이 분명하므로).
 - '그의', '나의', '저의', '우리는'은 다른 인물이나 활동 제목일 수 있어 '확인'. '나는', '그녀는' 등은 '오류'.
 - 체육대회·합창대회는 학교 행사일 수 있어 '확인'. 그 밖의 '대회'는 '오류'.
-- AI로 보낼 때 세 글자 이름의 이름 부분은 앞이 한글이 아니면 뒤와 상관없이 가린다 ('하늘' 같은 낱말도 가려질 수 있음. 개인정보를 먼저).
-- 작성 도우미 자리에서 복사해 온 키는 작성 도우미에서 지워도 공용 자리에 남는다. 작성 도우미가 공용 자리를 쓰게 바뀐 뒤에는 한쪽에서 지우면 둘 다 지워진다 (프롬프트 C).
 
 ## 11. 학교 행사 목록 점검 (2026-11-13)
 - `rules/events.js` (순수): `canonDate`(하루 `2026.03.04.`, 기간 `2026.03.04.-2026.03.06.`), `parseEventList`(붙여넣기 줄 또는 표 -> `{ events, errors }`, 최대 300개), `checkEvents(text, events, year)`.
@@ -163,6 +145,11 @@ localStorage `sgb-handoff` =
 
 ## 13. 결과·시작 화면 정리, 작성기로 되돌려 보내기 뺌 (2026-11-13)
 - 결과의 '반 전체 요약' 칸을 뺐다. 상태별 인원은 '상태 거르기' 목록에 `오류만 (3명)` 처럼 붙이고(통과만 추가), 많이 나온 지적 5개는 표 위 한 줄.
-- 'AI 점검 쓰기'(`settings.aiOn`)는 시작 화면에서 고른다. 설정에는 키와 모델만.
 - 점검기 -> 작성기 되돌려 보내기를 뺐다: 결과의 [작성 도우미로 보내기](`groupsForWriter`)와 상세의 [작성 도우미에서 고치기](`writeHandoff`, 작성기는 원래 읽지 않았음), 작성기의 받는 쪽(`handoff-ui.js`, `planReturn`). 작성기 -> 점검기 [점검기로 보내기]는 그대로.
 - 머리 줄은 작성기처럼 화면 위에 붙고(sticky), 탭(시작·결과·설정)은 '작성 | 점검' 바로 오른쪽에 둔다.
+
+## 14. AI 점검 빼기 (2026-12-23)
+- '확인 필요'가 너무 많아져서 AI 점검(맞춤법, 영역 적합성, 나열식, 수정 문구)을 화면과 코드에서 모두 뺐다. 규칙 점검만 한다.
+- 점검기는 이제 밖으로 요청을 보내지 않는다. CSP `connect-src`도 `'self'`만 둔다.
+- 점검기를 열 때 예전 키 복사본(`class:gemini-key`, `sgb-checker:skip-legacy-key`)을 지운다. 작성 도우미의 `sgb-v2-api-key`와 `class:gemini-model-check`는 작성 도우미가 쓰므로 그대로 둔다.
+- 저장된 설정의 AI 항목(`aiOn` 등)은 읽지 않고, 다음에 저장할 때 사라진다.
