@@ -22,7 +22,7 @@ export async function setupDialog({ render }) {
   const v = await ask({
     title: '점검기 시작 준비',
     body: [
-      h('p', null, '규칙 점검(바이트, 금지 내용, 띄어쓰기 등)은 키 없이도 됩니다. AI 점검(맞춤법, 영역에 맞는 내용, 나열식 문장)까지 쓰려면 Gemini API 키를 넣어 주세요.'),
+      h('p', null, '규칙 점검(바이트, 금지 내용, 띄어쓰기 등)은 키 없이도 됩니다. AI 점검(맞춤법, 나열식 문장)까지 쓰려면 Gemini API 키를 넣어 주세요.'),
       h('p', { class: 'muted' }, '점검기는 글을 저장하지 않아 구글 드라이브 연결은 필요 없습니다. 작성 도우미에서 키를 넣었다면 이 창은 뜨지 않습니다.'),
       h('div', { class: 'field' },
         h('label', { for: 'setup-key' }, 'Gemini API 키 (작성 도우미와 함께 씀)'),
