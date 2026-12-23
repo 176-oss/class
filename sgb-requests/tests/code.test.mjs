@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { makeApp, seed, students, OWNER } from './fake-gas.mjs';
+import { makeApp, seed, students, OWNER, idToken, makeLogin } from './fake-gas.mjs';
 
 const ready = () => seed(makeApp());
 const list = (app) => app.api('list').data.requests;
@@ -144,7 +144,7 @@ test('관리 기능은 시트 주인의 구글 계정만 쓸 수 있다', () => 
   const code = app.props.code;
   for (const email of ['', 'other@example.test']) {
     app.email = email;
-    assert.deepEqual(app.api('hello', {}, '', '').data, { admin: false, byCode: false, name: '' });
+    assert.deepEqual(app.api('hello', {}, '', '').data, { admin: false, byCode: false, name: '', login: '' });
     for (const [action, p] of [['adminLoad', {}], ['adminRoster', {}], ['adminSave', { students: [], subjects: [] }], ['adminCode', { code: 'NEWCODE1' }]]) {
       const r = app.api(action, p); // 입장 코드를 알아도 안 된다
       assert.equal(r.code, 'not_admin');
@@ -153,7 +153,7 @@ test('관리 기능은 시트 주인의 구글 계정만 쓸 수 있다', () => 
   }
   assert.equal(app.props.code, code);
   app.email = OWNER.toUpperCase();
-  assert.deepEqual(app.api('hello', {}, '', '').data, { admin: true, byCode: false, name: '' });
+  assert.deepEqual(app.api('hello', {}, '', '').data, { admin: true, byCode: false, name: '', login: '' });
   assert.equal(app.api('adminLoad', {}, '', '').data.code, code);
   app.fn.SpreadsheetApp.getActiveSpreadsheet().getOwner = () => null; // 공유 드라이브에는 주인이 없다
   app.email = '';
@@ -317,7 +317,7 @@ test('담당자 코드로도 관리할 수 있고, 만들기 전이나 틀린 �
   app.fn.menuAdminCode();
   const code = app.props.adminCode;
   assert.match(code, /^[2-9A-HJKMNP-Z]{12}$/);
-  assert.deepEqual(as('', 'hello').data, { admin: false, byCode: true, name: '' });
+  assert.deepEqual(as('', 'hello').data, { admin: false, byCode: true, name: '', login: '' });
   assert.equal(as(code.toLowerCase()).ok, true);
   for (const x of ['', code.slice(1), app.props.code]) assert.equal(as(x).code, 'not_admin');
   app.fn.menuAdminCode();
@@ -351,13 +351,23 @@ test("예전 '생기부 수정요청' 파일에서는 오른쪽 표만 읽고 �
 const TEACHER = 'teacher@example.test';
 const at = (app, email, room, action, payload, auth = {}) => { app.email = email; return JSON.parse(JSON.stringify(app.fn.api(action, { room, ...auth }, payload))); };
 
+const GMAIL = 'someone@gmail.test';
+// 로그인용 웹앱에서 시트를 만들고 본 웹앱에 등록하는 데까지. 구글은 본 웹앱에 접속 계정을 알려 주지 않는다('').
+function begin(app, login, email, name) {
+  const book = login.make(email, name);
+  assert.equal(book.ok, true, book.message);
+  const d = at(app, '', '', 'start', book).data;
+  return { id: d.made.id, session: d.session, book: book.book, sent: book };
+}
+
 test('학교용: 담당자가 시작하면 시트가 생기고 명단, 코드, 요청까지 이어진다', () => {
   const app = makeApp([], true);
-  assert.deepEqual(at(app, TEACHER, '', 'hello').data, { start: true, email: TEACHER, school: 'example.test', rooms: [] });
-  const made = at(app, TEACHER, '', 'createRoom', { name: '3학년' }).data;
+  const login = makeLogin(app);
+  assert.deepEqual(at(app, '', '', 'hello').data, { start: true, email: '', login: 'https://176-oss.github.io/class/sgb-requests/#start', rooms: [] });
+  const made = begin(app, login, TEACHER, '3학년');
   assert.match(made.id, /^[2-9A-HJKMNP-Z]{12}$/);
-  assert.equal(made.given, true);
-  assert.deepEqual(app.given, [['book0', TEACHER, true]]);
+  assert.equal(app.books.book0.owner, TEACHER);
+  assert.deepEqual(app.books.book0.editors, [OWNER]);
   assert.deepEqual(app.books.book0.map((s) => s.name), ['학생 명단', '담당교사']);
   const roster = at(app, TEACHER, made.id, 'adminRoster').data;
   assert.deepEqual([roster.students, roster.subjects], [[], []]);
@@ -374,11 +384,11 @@ test('학교용: 담당자가 시작하면 시트가 생기고 명단, 코드, �
 
 test('학교용: 방끼리 섞이지 않고, 남의 방은 관리할 수 없다', () => {
   const app = makeApp([], true);
-  const a = at(app, TEACHER, '', 'createRoom', { name: '가' }).data.id;
-  const b = at(app, OWNER, '', 'createRoom', { name: '나' }).data.id;
+  const login = makeLogin(app);
+  const a = begin(app, login, TEACHER, '가').id;
+  const b = begin(app, login, OWNER, '나').id;
   at(app, TEACHER, a, 'adminCode', { code: 'AAAAAA1' });
   at(app, OWNER, b, 'adminCode', { code: 'BBBBBB2' });
-  assert.equal(app.given.length, 1); // 스크립트 주인의 시트는 넘길 필요가 없다
   assert.equal(at(app, TEACHER, a, 'hello').data.admin, true);
   assert.equal(at(app, TEACHER, b, 'hello').data.admin, false);
   for (const who of [OWNER, '', 'x@other.test']) {
@@ -394,15 +404,61 @@ test('학교용: 방끼리 섞이지 않고, 남의 방은 관리할 수 없다'
   assert.equal(at(app, TEACHER, a, 'adminLoad').code, 'no_book');
 });
 
-test('학교용: 같은 학교 계정만 시작할 수 있고, 소유권을 못 넘기면 편집자로 넣는다', () => {
+test('학교용: 개인 구글 계정으로도 시작하고 관리할 수 있다', () => {
   const app = makeApp([], true);
-  for (const who of ['', 'x@other.test', 'x@example.test.evil']) {
-    assert.equal(at(app, who, '', 'hello').data.email, '');
-    assert.equal(at(app, who, '', 'createRoom', { name: '가' }).code, 'not_admin');
+  const login = makeLogin(app);
+  const made = begin(app, login, GMAIL, '3학년');
+  const auth = { session: made.session };
+  assert.equal(app.books[made.book].owner, GMAIL);
+  assert.deepEqual(at(app, '', '', 'hello', {}, auth).data.rooms.map((r) => r.id), [made.id]);
+  assert.equal(at(app, '', made.id, 'hello', {}, auth).data.admin, true);
+  const { stamp } = at(app, '', made.id, 'adminRoster', {}, auth).data;
+  assert.equal(at(app, '', made.id, 'adminSave', { ...LINES, stamp }, auth).ok, true);
+  assert.equal(at(app, '', made.id, 'adminCode', { code: 'GMAIL77' }, auth).data.code, 'GMAIL77');
+  // 로그인하지 않았거나 다른 사람으로 로그인했으면 관리할 수 없고, 로그인하는 주소를 알려 준다
+  const other = begin(app, login, 'other@gmail.test', '1학년');
+  for (const session of ['', other.session, made.session.slice(1), '__proto__']) {
+    assert.equal(at(app, '', made.id, 'adminRoster', {}, { session }).code, 'not_admin');
+    assert.equal(at(app, '', made.id, 'hello', {}, { session }).data.admin, false);
   }
-  assert.equal(Object.keys(app.books).length, 0);
-  assert.equal(at(app, TEACHER, '', 'createRoom', { name: ' ' }).code, 'invalid');
-  app.canGive = false;
-  assert.equal(at(app, TEACHER, '', 'createRoom', { name: '가' }).data.given, false);
-  assert.deepEqual(app.books.book0.editors, [TEACHER]);
+  assert.match(at(app, '', made.id, 'hello').data.login, new RegExp('#start/' + made.id + '$'));
+  app.cache = {}; // 로그인한 지 오래되었다
+  assert.match(at(app, '', made.id, 'adminLoad', {}, auth).message, /로그인을 다시/);
+  const again = at(app, '', '', 'start', { token: idToken(GMAIL.toUpperCase()) }).data;
+  assert.equal(again.made, null);
+  assert.deepEqual(again.rooms.map((r) => r.id), [made.id]);
+});
+
+test('학교용: 구글이 서명하지 않았거나 다른 앱의 확인증은 받지 않는다', () => {
+  const app = makeApp([], true);
+  const bad = [undefined, '', 'a.b', 'x'.repeat(6000), idToken(TEACHER, {}, 'fake'), idToken(TEACHER, { aud: 'other' }), idToken(TEACHER, { iss: 'https://evil.test' }),
+    idToken(TEACHER, { exp: '1000' }), idToken(TEACHER, { exp: undefined }), idToken(TEACHER, { email_verified: 'false' }), idToken('')];
+  for (const token of bad) assert.equal(at(app, '', '', 'start', { token }).code, 'bad_login', String(token).slice(0, 40));
+  assert.deepEqual([app.cache, app.props], [{}, {}]);
+});
+
+test('학교용: 남의 시트는 등록할 수 없고, 같은 시트를 다시 보내도 방은 하나다', () => {
+  const app = makeApp([], true);
+  const login = makeLogin(app);
+  const made = begin(app, login, TEACHER, '가');
+  assert.equal(at(app, '', '', 'start', made.sent).data.made.id, made.id);
+  assert.equal(at(app, '', '', 'start', { token: idToken(GMAIL), book: made.book, name: '가로채기' }).code, 'not_admin');
+  assert.equal(at(app, '', '', 'start', { token: idToken(GMAIL), book: 'nope', name: '가' }).code, 'no_book');
+  assert.equal(at(app, '', '', 'start', { token: idToken(GMAIL), book: made.book, name: ' ' }).code, 'invalid');
+  assert.equal(Object.keys(app.props).filter((k) => k.startsWith('room:')).length, 1);
+});
+
+test('로그인용 웹앱: 공유가 막히면 시트를 휴지통에 넣고 알리며, 설치값은 바뀌지 않는다', () => {
+  const app = makeApp([], true);
+  const login = makeLogin(app);
+  assert.match(app.logged, /client$/);
+  app.visitor = GMAIL;
+  login.fn.install(); // 접속한 사람이 불러도 편집자로 넣을 계정은 그대로다
+  assert.equal(login.props.host, OWNER);
+  assert.equal(login.make(GMAIL, ' ').ok, false);
+  app.canShare = false;
+  assert.match(login.make(GMAIL, '가').message, /공유하지 못했습니다/);
+  assert.equal(app.books.book0.trashed, true);
+  app.noDrive = true;
+  assert.match(login.make(GMAIL, '가').message, /만들지 못했습니다/);
 });

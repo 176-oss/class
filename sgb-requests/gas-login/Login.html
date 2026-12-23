@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<base target="_top">
+<style>
+:root { --primary: #6B4410; --primary-hover: #56360C; --text: #2E2418; --muted: #6E604E; --line: #E6E1D8; --line-strong: #8E7A5E; --bg: #F7F5F1; --danger: #8C1B12; --danger-bg: #FDECEA; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; word-break: keep-all; }
+main { width: min(560px, calc(100% - 32px)); margin: 6vh auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+h1 { font-size: 22px; font-weight: 500; line-height: 1.3; margin: 0 0 4px; }
+h2 { font-size: 18px; font-weight: 500; margin: 28px 0 4px; }
+p { margin: 0 0 12px; }
+.muted, label { color: var(--muted); font-size: 14px; }
+#who { overflow-wrap: anywhere; }
+input { display: block; width: 100%; min-height: 44px; margin: 4px 0 8px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; font: inherit; color: var(--text); }
+.btn { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; color: var(--text); font: inherit; text-decoration: none; cursor: pointer; }
+.btn.main { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn.main:hover { background: var(--primary-hover); }
+.btn:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.plain { color: var(--primary); font-size: 14px; }
+.error { background: var(--danger-bg); color: var(--danger); border-radius: 8px; padding: 10px 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>담당자 로그인</h1>
+  <p id="who"><?= email ?> 계정으로 로그인했습니다.</p>
+  <p><a class="plain" id="other" href="https://176-oss.github.io/class/sgb-requests/#start">다른 계정으로 로그인</a></p>
+  <form id="make" hidden>
+    <h2>새로 만들기</h2>
+    <label>이름<input type="text" id="name" autocomplete="off" maxlength="40" placeholder="예: 2026 3학년 2학기" required></label>
+    <p class="muted">내 구글 드라이브에 저장용 시트가 만들어지고, 웹앱을 설치한 계정이 편집자로 들어갑니다.</p>
+    <p class="error" id="error" role="alert" hidden></p>
+    <button class="btn main" id="send">시트 만들기</button>
+  </form>
+  <div id="made" hidden>
+    <h2 id="madeTitle" tabindex="-1">시트를 만들었습니다</h2>
+    <p class="muted">이어서 명단, 담당교사, 입장 코드를 넣습니다.</p>
+    <a class="btn main" id="next">명단 넣으러 가기</a>
+  </div>
+  <div id="manage" hidden>
+    <a class="btn main" id="open">관리 화면 열기</a>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  const APP = 'https://script.google.com/macros/s/AKfycbzv_elf4Se-ht7_DHy8CaimGpEKzoPKIWos59C0iBzbUBrsMUpm9nHN0LTZdOQ3DfPHFw/exec';
+  const token = <?= token ?>;
+  const room = <?= room ?>;
+  const $ = function (id) { return document.getElementById(id); };
+  // 확인증은 # 뒤에 둔다. # 뒤는 서버로 보내지지 않아 접속 기록에 남지 않는다.
+  function link(values) { return APP + (room ? '?r=' + room : '') + '#' + new URLSearchParams(values); }
+  function fail(message) {
+    $('error').textContent = message;
+    $('error').hidden = !message;
+    $('send').disabled = false;
+    $('send').textContent = '시트 만들기';
+  }
+  if (room) $('other').href += '/' + room;
+  $(room ? 'manage' : 'make').hidden = false;
+  $('open').href = link({ token: token });
+  $('make').addEventListener('submit', function (e) {
+    e.preventDefault();
+    fail('');
+    $('send').disabled = true;
+    $('send').textContent = '시트를 만드는 중';
+    google.script.run.withSuccessHandler(function (r) {
+      if (!r || !r.ok) return fail((r && r.message) || '응답이 비어 있습니다. 다시 해 보세요.');
+      $('next').href = link({ token: r.token, book: r.book, name: r.name });
+      $('make').hidden = true;
+      $('made').hidden = false;
+      $('madeTitle').focus();
+    }).withFailureHandler(function () { fail('연결하지 못했습니다. 인터넷을 확인하고 다시 해 보세요.'); }).createBook($('name').value);
+  });
+})();
+</script>
+</body>
+</html>
