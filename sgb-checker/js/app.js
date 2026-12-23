@@ -74,14 +74,14 @@ function startView() {
   );
 }
 
-// AI 점검 쓰기 (맞춤법, 영역 적합성, 나열식, 수정 문구). 키와 모델은 설정에서
+// AI 점검 쓰기 (맞춤법, 나열식). 키와 모델은 설정에서
 function aiChoice() {
   const noKey = !keys.read() && !settings.fakeAi;
   return h('div', { class: 'stack' },
     h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'ai-on', checked: settings.aiOn, onchange: (e) => {
       settings.aiOn = e.target.checked; saveSettings(); render(); announce(settings.aiOn ? 'AI 점검을 켰습니다.' : 'AI 점검을 껐습니다.');
       document.getElementById('ai-on')?.focus();
-    } }), 'AI 점검도 쓰기 (맞춤법, 영역 적합성, 나열식)'),
+    } }), 'AI 점검도 쓰기 (맞춤법, 나열식)'),
     settings.aiOn ? h('p', { class: 'alert alert-warn' }, '학교 개인정보 지침을 확인한 뒤 쓰세요. 학번과 이름은 보내지 않고, 글 안의 명단 이름은 \'학생\'으로 가려서 보냅니다. 결과의 학생 상세에서 [AI로 점검]을 누르면 봅니다.') : null,
     settings.aiOn && noKey ? h('p', null, 'API 키가 없습니다. ', h('button', { type: 'button', class: 'btn', onclick: () => go('settings') }, '설정에서 키 넣기')) : null);
 }

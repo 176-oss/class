@@ -56,35 +56,43 @@ test('잘못된 AI 응답은 버림: 깨진 JSON, 범위 밖 위치, 원문에 �
       { original: 3, suggestion: 'x' }, // 종류 틀림
       { original: '토론에', suggestion: '토론에', start: 0, end: 3 }, // 정상
     ],
-    area: [{ original: '발표함', reason: '이유', moveTo: '<script>' }],
     listing: 'nope',
-    rewrites: [{ original: '토론에 참여함.', suggestion: '토론에 적극적으로 참여함.' }],
   }), m);
   assert.equal(r.spelling.length, 1);
-  assert.equal(r.area.length, 0);
   assert.equal(r.listing.length, 0);
-  assert.equal(r.rewrites.length, 1);
 });
 
-test('수정 문구는 규칙 점검을 다시 통과해야 보여 줌', async () => {
-  const text = '토론에 참여했다. 발표함.';
+test('맞춤법 제안은 규칙 점검을 다시 통과해야 [적용]이 생김', async () => {
+  const text = '토론에 참여 함. 발표함.';
   const out = await aiReview(text, ctx, {
     apiKey: KEY, fetchImpl: okFetch({
-      spelling: [], area: [], listing: [{ original: '토론에 참여했다.', reason: '나열식' }],
-      rewrites: [
-        { original: '토론에 참여했다.', suggestion: '나는 토론에 참여했다.' }, // 1인칭, ~다: 통과 못 함
-        { original: '발표함.', suggestion: '토익 점수를 발표함.' }, // 금지 내용
-        { original: '토론에 참여했다.', suggestion: '토론에 참여함.' }, // 통과
+      spelling: [
+        { original: '토론에 참여 함.', suggestion: '토론에 참여함.', reason: '띄어쓰기' }, // 통과
+        { original: '발표함.', suggestion: '토익 점수를 발표함.', reason: '' }, // 금지 내용
       ],
+      listing: [],
     }),
   });
-  const rw = out.filter((i) => i.ruleId === 'ai-rewrite');
-  assert.equal(rw.length, 3);
-  assert.equal(rw[0].noFix, true);
-  assert.equal(rw[1].noFix, true);
-  assert.equal(rw[2].fix, '토론에 참여함.');
-  assert.ok(rw.every((i) => i.ai));
+  assert.equal(out.length, 2);
+  assert.equal(out[0].fix, '토론에 참여함.');
+  assert.equal(out[1].noFix, true);
+  assert.ok(out.every((i) => i.ai && i.ruleId === 'ai-spelling'));
   assert.equal(suggestionPasses(text, 0, 9, '가'.repeat(600) + '함.', { ...ctx, limitBytes: 1500 }), false); // 한도 초과
+});
+
+test('영역 적합성과 수정 문구는 묻지 않고, 답에 들어 있어도 버림', async () => {
+  const p = buildPrompt({ text: '발표함.', area: 'club', school: 'mid' });
+  assert.ok(!/"area"|moveTo|rewrites|수정 문구|다른 항목에/.test(p.system));
+  assert.match(p.system, /"spelling"/);
+  assert.match(p.system, /"listing"/);
+  const out = await aiReview('토론에 참여함. 발표함.', ctx, {
+    apiKey: KEY, fetchImpl: okFetch({
+      spelling: [], listing: [{ original: '발표함.', reason: '나열식' }],
+      area: [{ original: '발표함.', reason: '다른 항목', moveTo: '' }],
+      rewrites: [{ original: '토론에 참여함.', suggestion: '토론에 적극적으로 참여함.' }],
+    }),
+  });
+  assert.deepEqual(out.map((i) => i.ruleId), ['ai-listing']);
 });
 
 test('모델 자동 전환과 오류 메시지 (키가 들어가지 않음)', async () => {
