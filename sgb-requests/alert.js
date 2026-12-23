@@ -6,8 +6,11 @@
   const KEY = 'sgb.requests.app';
   const TITLE = '생기부 수정요청';
   const LOCAL = location.hostname === 'localhost';
-  // 학교용 웹앱의 배포 번호. [담당자로 시작하기]가 이 웹앱을 연다.
+  // 학교용 웹앱의 배포 번호
   const CENTRAL = LOCAL ? 'local' : 'AKfycbzv_elf4Se-ht7_DHy8CaimGpEKzoPKIWos59C0iBzbUBrsMUpm9nHN0LTZdOQ3DfPHFw';
+  // 로그인용 웹앱(gas-login)의 배포 번호. 담당자가 구글 계정을 고르면 그 계정으로 이 웹앱이 열린다.
+  const START = LOCAL ? 'start' : 'AKfycbxGnPXoUxC4JuhdzQxkogMIw-dRSZ2rCLK8lpLU9Ejzud8pbQgApM9YvFK_ncN8M10';
+  const LOGIN = /^#start(\/[A-Z0-9]{12})?$/;
   const state = { app: '', open: null, fresh: 0, signedIn: false, heard: 0, frame: null, inner: null, pip: null, on: false, login: false, asked: false };
 
   // ---------- 웹앱 주소 ----------
@@ -21,18 +24,20 @@
   function address(app) {
     const [place, room] = app.split('/');
     const query = room ? '?r=' + room : '';
+    if (place === 'start') return 'http://localhost:8801/' + query;
     if (place === 'local') return 'http://localhost:8800/' + query;
     const [id, domain] = place.split('@');
-    return 'https://script.google.com/' + (domain ? 'a/macros/' + domain : 'macros') + '/s/' + id + '/exec' + query;
+    const url = 'https://script.google.com/' + (domain ? 'a/macros/' + domain : 'macros') + '/s/' + id + '/exec' + query;
+    return place === START ? 'https://accounts.google.com/AccountChooser?continue=' + encodeURIComponent(url) : url;
   }
   // 휴대폰에서는 웹앱으로 바로 보낸다. 아이폰은 다른 페이지 안에 띄운 구글 화면의 로그인을 막고, 이 페이지의 윈도우 알림도 쓸 수 없다.
   const ua = navigator.userAgent;
   const PHONE = /Android|iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1); // 아이패드는 맥이라고 알린다
   const KAKAO = /KAKAOTALK/i.test(ua);
-  function openOnPhone(app) {
+  function openDirectly(app, hash) {
     if (!KAKAO) { location.replace(address(app)); return; }
     // 카카오톡 안의 브라우저에서는 구글 로그인이 막혀서 휴대폰의 기본 브라우저로 연다.
-    const outside = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.origin + location.pathname + '#' + app);
+    const outside = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.origin + location.pathname + '#' + (hash || app));
     $('setup').hidden = true;
     $('bar').hidden = false;
     $('status').textContent = '카카오톡 안에서는 구글 로그인이 되지 않습니다. 크롬이나 사파리에서 여세요.';
@@ -46,7 +51,9 @@
   function save(app) { try { localStorage.setItem(KEY, app); } catch { /* 저장이 막힌 브라우저 */ } }
 
   function start() {
-    if (location.hash === '#start') { open(CENTRAL); return; }
+    // 담당자 로그인. #start는 새로 만들기, #start/방번호는 그 방의 관리 화면이다. 알림이 필요 없으므로 틀에 넣지 않고 바로 보낸다.
+    const login = LOGIN.exec(location.hash);
+    if (login) { openDirectly(START + (login[1] || ''), login[0].slice(1)); return; }
     const given = parse(location.hash);
     let app = saved();
     if (given && given !== app && (!app || confirm('지금까지 쓰던 것과 다른 수정요청 주소입니다. 새 주소로 바꿀까요?'))) { app = given; save(app); }
@@ -54,7 +61,7 @@
     open(app);
   }
   function open(app) {
-    if (PHONE) { openOnPhone(app); return; }
+    if (PHONE) { openDirectly(app); return; }
     state.app = app;
     $('setup').hidden = true;
     $('bar').hidden = false;
@@ -70,7 +77,7 @@
   // 구글에 로그인하지 않은 브라우저에서는 안쪽 틀에 '오류 401'이 나온다. 구글이 틀 안에서는 로그인 화면을 보여 주지 않기 때문이다.
   // 새 탭에서 로그인하고 이 탭으로 돌아오면 안쪽 웹앱을 다시 연다. 웹앱 주소로 보내면 똑같이 생긴 화면이 새 탭에 열려서
   // 알림이 오지 않는 그 탭을 쓰게 되므로, 로그인한 뒤에는 구글 첫 화면이 나오게 한다.
-  const LOGIN = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent('https://www.google.com/');
+  const SIGN_IN = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent('https://www.google.com/');
   $('direct').addEventListener('click', () => { state.login = true; });
   function retry() {
     if (!state.login || state.inner || !state.frame || document.visibilityState !== 'visible') return;
@@ -205,7 +212,7 @@
     $('status').classList.toggle('bad', bad || (state.signedIn && p === 'denied'));
     $('direct').hidden = !bad;
     $('direct').textContent = state.inner ? '새 탭에서 열기' : '구글 로그인';
-    $('direct').href = state.inner ? address(state.app) : LOGIN;
+    $('direct').href = state.inner ? address(state.app) : SIGN_IN;
     $('allow').hidden = p !== 'default' || (bad && !state.inner);
     $('mini').hidden = !('documentPictureInPicture' in window) || !state.signedIn || !!state.pip;
     paint();
@@ -243,6 +250,6 @@
     render();
   });
 
-  window.addEventListener('hashchange', () => { if (location.hash === '#start' || (parse(location.hash) && parse(location.hash) !== state.app)) location.reload(); });
+  window.addEventListener('hashchange', () => { if (LOGIN.test(location.hash) || (parse(location.hash) && parse(location.hash) !== state.app)) location.reload(); });
   start();
 })();

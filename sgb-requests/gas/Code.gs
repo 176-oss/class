@@ -2,7 +2,7 @@
 // 생기부 수정요청 웹앱 (Apps Script)
 //
 // 두 가지로 쓴다.
-//  - 학교용: 시트에 붙지 않은 스크립트 하나. 담당자가 로그인해 시작하면 저장용 시트(방)를 새로 만들고, 주소의 ?r=방번호로 구별한다.
+//  - 학교용: 시트에 붙지 않은 스크립트 하나. 담당자가 로그인용 웹앱(gas-login)에서 자기 드라이브에 만든 시트를 방으로 등록하고, 주소의 ?r=방번호로 구별한다.
 //  - 시트용: 저장용 시트 하나에 붙인 스크립트. 메뉴로 명단과 코드를 정한다.
 // 시트는 저장소로만 쓴다. 선생님들은 웹앱 화면에서 한 건씩 등록하고 완료한다.
 // 이름이 _로 끝나지 않는 함수는 웹앱을 연 사람이 직접 부를 수 있다. 그래서
@@ -29,6 +29,8 @@ const GUARD = '\u200B';
 const MAX_ROOMS = 20;
 const ROOM_ID = /^[A-Z0-9]{12}$/;
 const ALERT_PAGE = 'https://176-oss.github.io/class/sgb-requests/';
+const LOGIN_CLIENT = '155721768044-cpnsqvu3rvu1pj25jhg9tlo48jhe82di.apps.googleusercontent.com'; // 로그인용 웹앱의 번호. gas-login의 install을 실행하면 나온다. 비어 있으면 로그인을 받지 않는다.
+const SESSION_SECONDS = 6 * 60 * 60;
 
 // ---------- 메뉴 (시트 주인이 쓰는 것) ----------
 
@@ -353,12 +355,34 @@ function email_(user) {
   try { return String(user.getEmail() || '').toLowerCase(); } catch (e) { return ''; }
 }
 
-// 이 스크립트를 가진 계정과 같은 학교의 계정만 담당자로 시작할 수 있다. 구글은 다른 곳의 계정을 알려 주지 않는다.
+// 구글은 이 스크립트를 가진 계정과 같은 학교의 계정만 알려 준다. 다른 계정은 로그인용 웹앱을 거쳐야 알 수 있다.
 function schoolVisitor_() {
   const mine = email_(Session.getEffectiveUser());
   const visitor = email_(Session.getActiveUser());
   if (!visitor) return '';
   return visitor === mine || (!/@gmail\.com$/.test(mine) && visitor.split('@')[1] === mine.split('@')[1]) ? visitor : '';
+}
+
+let session = ''; // 지금 요청이 보낸 로그인 번호
+
+function visitor_() {
+  const cache = CacheService.getScriptCache();
+  const email = /^[0-9a-f-]{72}$/.test(session) ? cache.get('login:' + session) : '';
+  if (!email) return schoolVisitor_();
+  cache.put('login:' + session, email, SESSION_SECONDS); // 쓰는 동안에는 끊기지 않게 한다
+  return email;
+}
+
+// 로그인용 웹앱이 건넨 확인증이 구글이 서명한 것이고 그 웹앱에서 나온 것인지 구글에 물어본다.
+function verify_(token) {
+  const bad = fail_('bad_login', '로그인을 확인하지 못했습니다. 담당자 로그인을 다시 하세요.');
+  if (!LOGIN_CLIENT || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token) || token.length > 5000) throw bad;
+  const res = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', { method: 'post', payload: { id_token: token }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw bad;
+  const c = JSON.parse(res.getContentText());
+  const issued = c.iss === 'https://accounts.google.com' || c.iss === 'accounts.google.com';
+  if (c.aud !== LOGIN_CLIENT || !issued || String(c.email_verified) !== 'true' || !c.email || !(Number(c.exp) * 1000 > Date.now())) throw bad;
+  return String(c.email).toLowerCase();
 }
 
 function roomsOf_(email) {
@@ -369,46 +393,40 @@ function roomsOf_(email) {
 }
 
 function startInfo_() {
-  const email = schoolVisitor_();
+  const email = visitor_();
   return {
-    start: true, email: email, school: email_(Session.getEffectiveUser()).split('@')[1] || '',
+    start: true, email: email, login: ALERT_PAGE + '#start',
     rooms: email ? roomsOf_(email).map(function (r) { return { id: r.id, name: r.name, at: r.at }; }) : [],
   };
 }
 
-function apiCreateRoom_(p) {
-  const email = schoolVisitor_();
-  if (!email) throw fail_('not_admin', '학교 구글 계정으로 열어야 시작할 수 있습니다.');
-  const name = text_(p.name, '이름', 40, true);
-  return withLock_(function () {
-    if (roomsOf_(email).length >= MAX_ROOMS) throw fail_('invalid', '한 계정으로 ' + MAX_ROOMS + '개까지 만들 수 있습니다.');
-    const id = newCode_() + newCode_().slice(0, 4);
-    const book = SpreadsheetApp.create('생기부 수정요청 - ' + name);
-    room = { id: id, book: book.getId(), owner: email, name: name, at: now_() };
-    opened = book;
-    const blank = book.getSheets()[0];
-    ['subjects', 'students'].forEach(function (key) { ensureInput_(key); });
-    book.deleteSheet(blank);
-    SpreadsheetApp.flush();
-    const given = give_(book, email);
-    PropertiesService.getScriptProperties().setProperty('room:' + id, JSON.stringify({ book: room.book, owner: email, name: name, at: room.at }));
-    getCode_();
-    return { id: id, name: name, given: given };
-  });
+function apiStart_(p) {
+  const email = verify_(String(p.token || ''));
+  const made = p.book ? register_(email, String(p.book), text_(p.name, '이름', 40, true)) : null;
+  session = Utilities.getUuid() + Utilities.getUuid();
+  CacheService.getScriptCache().put('login:' + session, email, SESSION_SECONDS);
+  return Object.assign(startInfo_(), { session: session, made: made });
 }
 
-// 시트를 담당자의 드라이브로 넘긴다. 이 스크립트의 계정은 편집자로 남아 계속 읽고 쓴다.
-// 학교 설정 때문에 넘기지 못하면 편집자로만 넣는다.
-function give_(book, email) {
-  if (email === email_(Session.getEffectiveUser())) return true;
-  try {
-    Drive.Permissions.create({ type: 'user', role: 'owner', emailAddress: email }, book.getId(), { transferOwnership: true, moveToNewOwnersRoot: true });
-    return true;
-  } catch (e) {
-    console.error('소유권을 넘기지 못함: ' + e);
-    book.addEditor(email);
-    return false;
-  }
+// 담당자가 자기 드라이브에 만든 시트를 방으로 등록한다. 같은 시트를 다시 보내면 전에 만든 방을 돌려준다.
+function register_(email, book, name) {
+  return withLock_(function () {
+    const mine = roomsOf_(email);
+    const old = mine.filter(function (r) { return r.book === book; })[0];
+    if (old) return { id: old.id, name: old.name };
+    if (mine.length >= MAX_ROOMS) throw fail_('invalid', '한 계정으로 ' + MAX_ROOMS + '개까지 만들 수 있습니다.');
+    const id = newCode_() + newCode_().slice(0, 4);
+    room = { id: id, book: book, owner: email, name: name, at: now_() };
+    const owner = book_().getOwner();
+    if (!owner || email_(owner) !== email) throw fail_('not_admin', '로그인한 계정의 시트가 아닙니다.');
+    const first = opened.getSheets();
+    ['subjects', 'students'].forEach(function (key) { ensureInput_(key); });
+    if (first.length === 1 && !first[0].getLastRow()) opened.deleteSheet(first[0]);
+    SpreadsheetApp.flush();
+    PropertiesService.getScriptProperties().setProperty('room:' + id, JSON.stringify({ book: book, owner: email, name: name, at: room.at }));
+    getCode_();
+    return { id: id, name: name };
+  });
 }
 
 // ---------- 웹앱 ----------
@@ -433,15 +451,17 @@ function alertPage_(url) {
 function api(action, auth, payload) {
   try {
     const admin = { adminLoad: apiAdminLoad_, adminRoster: roster_, adminSave: apiAdminSave_, adminCode: apiAdminCode_ };
+    session = String((auth || {}).session || '');
     useRoom_(String((auth || {}).room || ''));
     if (isCentral_() && !room) {
       if (action === 'hello') return { ok: true, data: startInfo_() };
-      if (action === 'createRoom') return { ok: true, data: apiCreateRoom_(payload || {}) };
+      if (action === 'start') return { ok: true, data: apiStart_(payload || {}) };
     }
-    if (action === 'hello') return { ok: true, data: { admin: isOwner_(), byCode: !room && !!adminCode_(), name: room ? room.name : '' } };
+    if (action === 'hello') return { ok: true, data: { admin: isOwner_(), byCode: !room && !!adminCode_(), name: room ? room.name : '', login: room ? ALERT_PAGE + '#start/' + room.id : '' } };
     if (Object.prototype.hasOwnProperty.call(admin, action)) {
       const given = cleanCode_((auth || {}).admin);
-      if (!isOwner_() && !(given && !isCentral_() && given === adminCode_())) throw fail_('not_admin', given ? '담당자 코드가 맞지 않습니다.' : '담당자만 쓸 수 있습니다.');
+      if (!isOwner_() && !(given && !isCentral_() && given === adminCode_())) throw fail_('not_admin', room ? '담당자로 로그인한 지 오래되었습니다. 새 탭에서 담당자 로그인을 다시 한 뒤 여기서 한 번 더 누르세요.'
+        : given ? '담당자 코드가 맞지 않습니다.' : '담당자만 쓸 수 있습니다.');
       return { ok: true, data: admin[action](payload || {}) };
     }
     const actions = { load: apiLoad_, list: apiList_, create: apiCreate_, update: apiUpdate_, status: apiStatus_, history: apiHistory_ };
@@ -459,7 +479,7 @@ function api(action, auth, payload) {
 
 // 구글이 알려 준 접속 계정이 이 시트의 주인인지 본다. 다른 사람의 계정은 빈 값이거나 주인과 다르다.
 function isOwner_() {
-  if (isCentral_()) return !!room && schoolVisitor_() === room.owner;
+  if (isCentral_()) return !!room && visitor_() === room.owner;
   try {
     const owner = book_().getOwner();
     const mine = owner ? String(owner.getEmail() || '').toLowerCase() : '';

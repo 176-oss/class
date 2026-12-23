@@ -42,8 +42,9 @@ fieldset { border: 0; margin: 16px 0; padding: 0; min-width: 0; }
 .editor .fields { margin-top: 12px; }
 .editor p, #askForm p:last-child { margin-bottom: 0; }
 .btn { min-height: 44px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; cursor: pointer; white-space: nowrap; }
+a.btn { display: inline-flex; align-items: center; color: var(--text); text-decoration: none; }
 .btn:hover { background: var(--sunken); }
-.btn.main { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn.main, a.btn.main { background: var(--primary); border-color: var(--primary); color: #fff; }
 .btn.main:hover { background: var(--primary-hover); }
 .btn.small { min-height: 36px; padding: 0 12px; font-size: 14px; }
 .btn.plain { border-color: transparent; background: none; color: var(--muted); }
@@ -130,18 +131,11 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
 </div></header>
 <main>
   <section id="begin" class="panel" aria-labelledby="beginTitle" hidden>
-    <h2 id="beginTitle" tabindex="-1">담당자로 시작하기</h2>
+    <h2 id="beginTitle" tabindex="-1">담당자 로그인</h2>
     <p class="muted">선생님들은 이 화면이 아니라 담당자가 보내 준 주소로 들어갑니다.</p>
     <p class="error" id="beginError" role="alert" hidden></p>
-    <div id="beginBody" hidden>
-      <p id="beginWho"></p>
-      <div id="beginRooms"></div>
-      <form id="beginForm">
-        <label>새로 만들 이름<input type="text" id="roomName" autocomplete="off" maxlength="40" placeholder="예: 2026 3학년 2학기" required></label>
-        <p class="muted">내 구글 드라이브에 저장용 시트가 만들어집니다. 이어서 명단, 담당교사, 입장 코드를 넣습니다.</p>
-        <p><button class="btn main" id="beginSend">시트 만들고 시작하기</button></p>
-      </form>
-    </div>
+    <p id="beginWho"></p>
+    <p><a class="btn main" id="beginLogin" target="_top">구글 계정으로 로그인</a></p>
   </section>
   <form id="login" class="panel" hidden>
     <h2>시작하기</h2>
@@ -284,6 +278,13 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
     $('toast').hidden = false;
     toastTimer = setTimeout(function () { $('toast').hidden = true; }, label ? 9000 : 4000);
   }
+  // 담당자 로그인 번호. 다른 탭에서 다시 로그인하면 이 탭도 새 번호를 쓴다.
+  function session(value) {
+    try {
+      if (value) localStorage.setItem('sgb.session', value);
+      return localStorage.getItem('sgb.session') || state.session || '';
+    } catch (e) { return state.session || ''; }
+  }
   function call(action, payload) {
     return new Promise(function (resolve, reject) {
       google.script.run.withSuccessHandler(function (r) {
@@ -291,7 +292,7 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
         else reject(r || { code: 'server', message: '응답이 비어 있습니다. 새로고침해 보세요.' });
       }).withFailureHandler(function () {
         reject({ code: 'network', message: '연결하지 못했습니다. 인터넷을 확인하고 다시 해 보세요.' });
-      }).api(action, Object.assign({}, state.auth, { admin: state.adminKey, room: state.room }), payload || {});
+      }).api(action, Object.assign({}, state.auth, { admin: state.adminKey, room: state.room, session: session() }), payload || {});
     });
   }
   function teachersOf(text) {
@@ -870,7 +871,7 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
       .finally(function () { node.disabled = false; node.textContent = label; });
   }
   $('manage').addEventListener('click', openAdmin);
-  $('adminEnter').addEventListener('click', openAdmin);
+  $('adminEnter').addEventListener('click', function () { if (state.login) window.open(state.login, '_blank'); else openAdmin(); });
   $('adminLogin').addEventListener('submit', function (e) {
     e.preventDefault();
     state.adminKey = $('adminKey').value.trim();
@@ -975,9 +976,11 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
   });
 
   // ---------- 시작 ----------
+  const LOGIN = 'https://176-oss.github.io/class/sgb-requests/#start';
   function enter(d) { // 시트 주인에게는 [관리] 버튼을, 담당자 코드를 만들어 두었으면 아래쪽에 [담당자 관리]를 보인다
     state.owner = d.admin;
-    state.byCode = d.byCode && !d.admin;
+    state.login = d.admin ? '' : d.login || '';
+    state.byCode = (d.byCode || !!state.login) && !d.admin;
     $('adminNote').textContent = (d.name ? d.name + ' · ' : '') + '생기부 담당자가 쓰는 화면입니다.';
     show();
   }
@@ -992,17 +995,9 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
   function begin(d) {
     show('begin');
     tell({ type: 'signedout' });
-    $('beginBody').hidden = !d.email;
-    if (!d.email) {
-      showError($('beginError'), '학교 구글 계정(@' + d.school + ')으로 열어야 시작할 수 있습니다. 크롬에 계정이 여러 개면 가장 먼저 로그인한 계정으로 열립니다. 학교 계정만 로그인한 크롬 프로필에서 다시 여세요.');
-      return;
-    }
-    $('beginWho').textContent = d.email + ' 계정으로 시작합니다.';
-    fill($('beginRooms'));
-    if (!d.rooms.length) return;
-    const row = el('div', { class: 'row', style: 'margin: 8px 0 20px' });
-    d.rooms.forEach(function (r) { row.append(button(r.name, '', function () { manageRoom(r.id, r.name); })); });
-    $('beginRooms').append(el('h3', {}, '전에 만든 것'), row, el('h3', {}, '새로 만들기'));
+    $('beginLogin').href = d.login;
+    $('beginLogin').textContent = d.email ? '새로 만들기' : '구글 계정으로 로그인';
+    $('beginWho').textContent = d.email ? d.email + ' 계정으로 로그인했습니다.' : '구글 계정이면 학교 계정이든 개인 계정이든 됩니다.';
   }
   function manageRoom(id, name) {
     tell({ type: 'room', room: id });
@@ -1010,21 +1005,27 @@ dialog::backdrop { background: rgba(46, 36, 24, .5); }
     open(id);
     openAdmin();
   }
-  $('beginForm').addEventListener('submit', function (e) {
-    e.preventDefault();
-    showError($('beginError'), '');
-    $('beginSend').disabled = true;
-    $('beginSend').textContent = '시트를 만드는 중';
-    call('createRoom', { name: $('roomName').value }).then(function (d) {
-      manageRoom(d.id, d.name);
-      toast(d.given ? '내 드라이브에 저장용 시트를 만들었습니다.' : '저장용 시트를 만들었습니다. 학교 설정 때문에 내 드라이브로 옮기지는 못하고 편집자로 넣었습니다.');
-    }, function (err) { showError($('beginError'), err.message); }).finally(function () {
-      $('beginSend').disabled = false;
-      $('beginSend').textContent = '시트 만들고 시작하기';
+  // 로그인용 웹앱에서 돌아왔다. 확인증을 로그인 번호로 바꾸고 주소에서 지운다.
+  function login(given, room) {
+    show('loading');
+    call('start', { token: given.get('token'), book: given.get('book') || '', name: given.get('name') || '' }).then(function (d) {
+      state.session = d.session;
+      session(d.session);
+      if (d.made) { manageRoom(d.made.id, d.made.name); toast('내 드라이브에 저장용 시트를 만들었습니다.'); } else {
+        const mine = d.rooms.filter(function (r) { return r.id === room; })[0];
+        if (mine) manageRoom(mine.id, mine.name); else begin(d);
+        if (room && !mine) showError($('beginError'), '이 계정은 그 수정요청의 담당자가 아닙니다. 처음 만들 때 쓴 계정으로 로그인하세요.');
+      }
+      google.script.history.replace(null, room ? { r: room } : {}, '');
+    }, function (e) {
+      begin({ email: '', rooms: [], login: LOGIN });
+      showError($('beginError'), e.message);
     });
-  });
+  }
   google.script.url.getLocation(function (at) {
+    const given = new URLSearchParams(at.hash || '');
     const room = String((at.parameter && at.parameter.r) || '');
+    if (given.get('token')) return login(given, room);
     const now = room || read().code; // 주소나 저장해 둔 코드가 있으면 기다리지 않고 연다
     if (now) open(room);
     call('hello').then(function (d) {
