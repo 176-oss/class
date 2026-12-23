@@ -6,22 +6,26 @@
   const KEY = 'sgb.requests.app';
   const TITLE = '생기부 수정요청';
   const LOCAL = location.hostname === 'localhost';
+  // 학교용 웹앱의 배포 번호. 비어 있으면 [담당자로 시작하기]를 보이지 않는다.
+  const CENTRAL = LOCAL ? 'local' : 'AKfycbzv_elf4Se-ht7_DHy8CaimGpEKzoPKIWos59C0iBzbUBrsMUpm9nHN0LTZdOQ3DfPHFw';
   const state = { app: '', open: null, fresh: 0, signedIn: false, heard: 0, frame: null, inner: null, pip: null, on: false, login: false, asked: false };
 
   // ---------- 웹앱 주소 ----------
   // 저장하는 것은 배포 번호(와 학교 도메인)뿐이고 주소는 여기서 만든다. 그래서 구글 Apps Script가 아닌 주소는 열리지 않는다.
   function parse(text) {
     const t = String(text || '').trim();
-    if (LOCAL && /^#?local$/.test(t)) return 'local';
-    const url = /^https:\/\/script\.google\.com\/(?:a\/macros\/([\w.-]+)|a\/([\w.-]+)\/macros|macros)\/s\/([\w-]{20,})\/exec/.exec(t);
-    if (url) return url[3] + (url[1] || url[2] ? '@' + (url[1] || url[2]) : '');
-    const hash = /^(?:https:\/\/176-oss\.github\.io\/class\/sgb-requests\/(?:index\.html)?)?#([\w-]{20,}(?:@[\w.-]+)?)$/.exec(t);
+    if (LOCAL && /^#?local(\/[A-Z0-9]{12})?$/.test(t)) return t.replace('#', '');
+    const url = /^https:\/\/script\.google\.com\/(?:a\/macros\/([\w.-]+)|a\/([\w.-]+)\/macros|macros)\/s\/([\w-]{20,})\/exec(?:\?r=([A-Z0-9]{12})$)?/.exec(t);
+    if (url) return url[3] + (url[1] || url[2] ? '@' + (url[1] || url[2]) : '') + (url[4] ? '/' + url[4] : '');
+    const hash = /^(?:https:\/\/176-oss\.github\.io\/class\/sgb-requests\/(?:index\.html)?)?#([\w-]{20,}(?:@[\w.-]+)?(?:\/[A-Z0-9]{12})?)$/.exec(t);
     return hash ? hash[1] : '';
   }
   function address(app) {
-    if (app === 'local') return 'http://localhost:8800/';
-    const [id, domain] = app.split('@');
-    return 'https://script.google.com/' + (domain ? 'a/macros/' + domain : 'macros') + '/s/' + id + '/exec';
+    const [place, room] = app.split('/');
+    const query = room ? '?r=' + room : '';
+    if (place === 'local') return 'http://localhost:8800/' + query;
+    const [id, domain] = place.split('@');
+    return 'https://script.google.com/' + (domain ? 'a/macros/' + domain : 'macros') + '/s/' + id + '/exec' + query;
   }
   // 휴대폰에서는 웹앱으로 바로 보낸다. 아이폰은 다른 페이지 안에 띄운 구글 화면의 로그인을 막고, 이 페이지의 윈도우 알림도 쓸 수 없다.
   const ua = navigator.userAgent;
@@ -44,6 +48,8 @@
   function save(app) { try { localStorage.setItem(KEY, app); } catch { /* 저장이 막힌 브라우저 */ } }
 
   function start() {
+    $('begin').hidden = !CENTRAL;
+    if (CENTRAL && location.hash === '#start') { open(CENTRAL); return; }
     const given = parse(location.hash);
     let app = saved();
     if (given && given !== app && (!app || confirm('지금까지 쓰던 것과 다른 수정요청 주소입니다. 새 주소로 바꿀까요?'))) { app = given; save(app); }
@@ -104,6 +110,13 @@
     if (!d || d.source !== 'sgb-requests' || !fromFrame(e)) return;
     state.inner = { window: e.source, origin: e.origin };
     state.heard = Date.now();
+    if (d.type === 'room') { // 담당자가 방을 만들거나 골랐다. 새로고침해도 그 방이 열리게 한다.
+      if (!/^[A-Z0-9]{12}$/.test(d.room)) return;
+      state.app = state.app.split('/')[0] + '/' + d.room;
+      history.replaceState(null, '', '#' + state.app);
+      if (!saved()) save(state.app);
+      return;
+    }
     state.signedIn = d.type === 'count';
     if (d.type === 'count') {
       state.open = whole(d.open);
@@ -193,7 +206,7 @@
     const bad = lost();
     const text = bad
       ? (state.inner ? '5분 넘게 새 요청을 확인하지 못했습니다. 이 탭을 새로고침하세요.' : '오류 401이 나오거나 열리지 않으면 구글에 로그인하세요. 로그인한 뒤 이 탭으로 돌아오면 다시 열립니다.')
-      : !state.signedIn ? '이름과 입장 코드를 넣으면 새 요청을 알려 드립니다.'
+      : state.app === CENTRAL ? '담당자가 처음 시작하는 화면입니다.' : !state.signedIn ? '이름과 입장 코드를 넣으면 새 요청을 알려 드립니다.'
         : p === 'granted' ? '알림이 켜져 있습니다. 이 탭을 닫으면 알림도 멈춥니다.'
           : p === 'denied' ? '알림이 차단되어 있습니다. 주소창 왼쪽 아이콘을 눌러 알림을 허용하세요.'
             : p === 'default' && state.asked ? '허용을 묻는 창이 안 보이면 주소창의 종 아이콘을 눌러 알림을 허용하세요.'
@@ -240,6 +253,6 @@
     render();
   });
 
-  window.addEventListener('hashchange', () => { if (parse(location.hash) && parse(location.hash) !== state.app) location.reload(); });
+  window.addEventListener('hashchange', () => { if (location.hash === '#start' || (parse(location.hash) && parse(location.hash) !== state.app)) location.reload(); });
   start();
 })();
