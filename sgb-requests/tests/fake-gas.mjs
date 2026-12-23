@@ -25,7 +25,7 @@ class Sheet {
   getDataRange() { return this.getRange(1, 1, Math.max(1, this.rows.length), Math.max(1, ...this.rows.map((r) => r.length))); }
   getProtections() { return [...this.protections]; }
   protect() {
-    const p = { setDescription(d) { p.d = d; return p; }, getDescription: () => p.d, getEditors: () => ['a'], removeEditors() {}, canDomainEdit: () => false, remove: () => { this.protections = this.protections.filter((x) => x !== p); } };
+    const p = { setDescription(d) { p.d = d; return p; }, setWarningOnly(v) { p.warningOnly = v; }, getDescription: () => p.d, getEditors: () => ['a'], removeEditors() {}, canDomainEdit: () => false, remove: () => { this.protections = this.protections.filter((x) => x !== p); } };
     this.protections.push(p);
     return p;
   }
@@ -59,53 +59,63 @@ function conditionalRule() {
   return rule;
 }
 
-export function sampleClass(cls, teacherOfKorean, requests = []) {
-  const subjects = [['교과', '국어', teacherOfKorean], ['교과', '영어', '나영어'], ['', '', ''], ['스포츠클럽', '(3-2) 요가-B', '다체육'], ['', '', ''], ['동아리', '직업생활반', '라하나, 마두리, 바세찌']];
-  const names = ['가나다', '고길동', '김철수', '나미리', '박영희', '신짱구', '이훈이', '한유리'];
-  const students = names.map((n, i) => [`3${String(cls).padStart(2, '0')}${String(i + 1).padStart(2, '0')}`, n]);
-  const rows = [[], ['', '생활기록부 수정요청'], ['', '교과와 학번만 입력'],
-    ['', '순', '교과', '담당교사', '학번', '이름', '수정전', '수정후', '교과교사\n완료입력', '', '', '교과', '담당교사', '입력여부', '', '순', '학번', '이름']];
-  for (let i = 0; i < 12; i++) {
-    const q = requests[i] || ['', '', '', '', '', '', ''];
-    const s = subjects[i] || ['', '', ''];
-    const t = students[i] || ['', ''];
-    rows.push(['', i + 1, ...q, '', ...s, '', '', t[0] ? i + 1 : '', ...t]);
-  }
-  return rows;
-}
+const NAMES = ['가나다', '고길동', '김철수', '나미리', '박영희', '신짱구', '이훈이', '한유리'];
+export const students = (grade, cls) => NAMES.map((n, i) => [`${grade}${String(cls).padStart(2, '0')}${String(i + 1).padStart(2, '0')}`, n]);
 
 export function sampleBook() {
   return [
-    new Sheet('사용법&취합표', [['진행 순서']]),
-    new Sheet('3-1', sampleClass(1, '가국어', [
-      ['국어', '가국어', '30101', '가나다', "' 작은 따옴표", '따옴표 삭제', ''],
-      ['영어', '', '30102', '', '크롬북으로~', '=크롬북', '완료'],
-      ['직업생활반', '라하나, 마두리, 바세찌', '30103', '김철수', '노력하는 모습을 보임', '마침표 추가', ''],
-    ])),
-    new Sheet('3-2', sampleClass(2, '사국어')),
-    new Sheet('예시', sampleClass(9, '예시', [['국어', '예시', '20901', '예시', '예시', '예시', '']])),
+    new Sheet('학생 명단', [['학번', '이름'], ...students(3, 1), ['', ''], ...students(3, 2)]),
+    new Sheet('담당교사', [['반', '구분', '교과', '담당교사'],
+      ['3-1', '교과', '국어', '가국어'], ['3-2', '교과', '국어', '사국어'], ['3학년', '교과', '영어', '나영어'],
+      ['3-1, 3-2', '스포츠클럽', '(3-2) 요가-B', '다체육'], ['3학년', '동아리', '직업생활반', '라하나, 마두리, 바세찌']]),
   ];
 }
 
-export function makeApp(sheets = sampleBook()) {
+// 명단을 읽고 요청 세 건을 넣는다
+export function seed(app) {
+  app.fn.menuSetup();
+  const add = (i, subject, no, before, after) => app.api('create', { batch: 'sample00000' + i, className: '3-1', subject, students: [no], before, after }).data.requests[0];
+  add(1, '국어', '30101', "' 작은 따옴표", '따옴표 삭제');
+  const done = add(2, '영어', '30102', '크롬북으로~', '=크롬북');
+  add(3, '직업생활반', '30103', '노력하는 모습을 보임', '마침표 추가');
+  app.api('status', { id: done.id, version: done.version, status: '완료' });
+  return app;
+}
+
+const bookOf = (sheets, owner, id = 'book') => ({
+  getId: () => id,
+  getUrl: () => 'https://docs.example.test/' + id,
+  deleteSheet: (s) => { sheets.splice(sheets.indexOf(s), 1); },
+  addEditor: (e) => { (sheets.editors ??= []).push(e); },
+  getSheets: () => sheets,
+  getSheetByName: (n) => sheets.find((s) => s.name === n) || null,
+  insertSheet: (n, i) => { const s = new Sheet(n); sheets.splice(i, 0, s); return s; },
+  setActiveSheet: (x) => { sheets.active = x.name; },
+  getOwner: () => (owner ? { getEmail: () => owner } : null),
+});
+
+export const OWNER = 'owner@example.test';
+
+// central: 시트에 붙지 않은 학교용 스크립트. 시트는 담당자가 시작할 때 만든다.
+export function makeApp(sheets = sampleBook(), central = false) {
   const props = {};
   const alerts = [];
-  const app = { sheets, props, alerts, uiAllowed: true, lockBusy: false, email: '' };
-  const book = {
-    getSheets: () => sheets,
-    getSheetByName: (n) => sheets.find((s) => s.name === n) || null,
-    insertSheet: (n, i) => { const s = new Sheet(n); sheets.splice(i, 0, s); return s; },
-  };
-  const ui = { ButtonSet: { OK: 1, OK_CANCEL: 2 }, Button: { OK: 1 }, alert: (...a) => { alerts.push(a); return 1; } };
+  const app = { sheets, props, alerts, uiAllowed: true, lockBusy: false, email: '', answers: [], prompts: [], books: {}, given: [], canGive: true, url: 'https://example.test/exec' };
+  const book = central ? null : bookOf(sheets, OWNER);
+  const ui = { prompt: (title) => { const t = app.answers.shift(); app.prompts.push(title); return { getSelectedButton: () => (t == null ? 2 : 1), getResponseText: () => t ?? '' }; }, ButtonSet: { OK: 1, OK_CANCEL: 2 }, Button: { OK: 1 }, alert: (...a) => { alerts.push(a); return 1; } };
   const context = {
     console: { error: (...a) => { app.lastError = a.join(' '); } },
-    SpreadsheetApp: { ProtectionType: { SHEET: 1 }, BorderStyle: { SOLID: 1 }, newConditionalFormatRule: conditionalRule, getActiveSpreadsheet: () => book, flush() {}, getUi() { if (!app.uiAllowed) throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); return ui; } },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
+    SpreadsheetApp: { ProtectionType: { SHEET: 1 }, BorderStyle: { SOLID: 1 }, newConditionalFormatRule: conditionalRule, getActiveSpreadsheet: () => book, flush() {},
+      create: (name) => { const id = 'book' + Object.keys(app.books).length; const list = [new Sheet('시트1')]; list.title = name; app.books[id] = list; return bookOf(list, OWNER, id); },
+      openById: (id) => { if (!app.books[id]) throw new Error('없는 시트'); return bookOf(app.books[id], OWNER, id); },
+      getUi() { if (!app.uiAllowed) throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); return ui; } },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, getProperties: () => ({ ...props }), setProperty: (k, v) => { props[k] = v; } }) },
+    Drive: { Permissions: { create: (p, id, o) => { if (!app.canGive) throw new Error('막힘'); app.given.push([id, p.emailAddress, o.transferOwnership]); } } },
     LockService: { getScriptLock: () => ({ tryLock: () => !app.lockBusy, releaseLock() {} }) },
-    ScriptApp: { getService: () => ({ getUrl: () => 'https://example.test/exec' }) },
-    Session: { getActiveUser: () => ({ getEmail: () => app.email }) },
+    ScriptApp: { getService: () => ({ getUrl: () => app.url }) },
+    Session: { getActiveUser: () => ({ getEmail: () => app.email }), getEffectiveUser: () => ({ getEmail: () => OWNER }) },
     Utilities: {
-      DigestAlgorithm: { SHA_256: 1 }, getUuid: randomUUID,
+      DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 }, getUuid: randomUUID,
       computeDigest: (_, s) => [...createHash('sha256').update(s).digest()].map((b) => (b > 127 ? b - 256 : b)),
       formatDate: (d) => new Date(d.getTime() + 9 * 3600e3).toISOString().slice(0, 16).replace('T', ' '),
     },

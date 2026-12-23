@@ -1,9 +1,12 @@
 /** @OnlyCurrentDoc */
-// 생기부 수정요청 웹앱 (구글 시트에 붙는 Apps Script)
+// 생기부 수정요청 웹앱 (Apps Script)
 //
+// 두 가지로 쓴다.
+//  - 학교용: 시트에 붙지 않은 스크립트 하나. 담당자가 로그인해 시작하면 저장용 시트(방)를 새로 만들고, 주소의 ?r=방번호로 구별한다.
+//  - 시트용: 저장용 시트 하나에 붙인 스크립트. 메뉴로 명단과 코드를 정한다.
 // 시트는 저장소로만 쓴다. 선생님들은 웹앱 화면에서 한 건씩 등록하고 완료한다.
 // 이름이 _로 끝나지 않는 함수는 웹앱을 연 사람이 직접 부를 수 있다. 그래서
-//  - 웹앱용 입구는 doGet, api 두 개뿐이고 api는 늘 입장 코드를 확인한다.
+//  - 웹앱용 입구는 doGet, api 두 개뿐이다. api는 입장 코드를 확인하고, 관리 기능은 시트 주인의 구글 계정이나 담당자 코드를 확인한다.
 //  - 메뉴 함수는 첫 줄에서 SpreadsheetApp.getUi()를 부른다. 웹앱에서는 이 호출이 실패하므로 실행되지 않는다.
 
 const SHEET = { requests: '웹앱_요청', log: '웹앱_기록', subjects: '웹앱_교과', students: '웹앱_학생' };
@@ -14,53 +17,100 @@ const COLUMNS = {
   students: ['반', '학번', '이름'],
 };
 const STATUS = { open: '요청', done: '완료', deleted: '삭제' };
-const CLASS_SHEET = /^\d+-\d+$/;
-const LOCK_NOTE = '생기부 수정요청 웹앱: 반 시트 잠금';
+// 담당자가 명단을 붙여넣는 탭. 읽을 때 검사해서 웹앱_학생, 웹앱_교과로 옮긴다.
+const INPUT = { students: '학생 명단', subjects: '담당교사' };
+const INPUT_COLUMNS = { students: ['학번', '이름'], subjects: ['반', '구분', '교과', '담당교사'] };
+const GRADES = ['1', '2', '3'];
+const MAX_ROWS = 3000;
 const MAX_TEXT = 2000;
 const MAX_NAME = 20;
 const MAX_STUDENTS = 50;
 const GUARD = '\u200B';
+const MAX_ROOMS = 20;
+const ROOM_ID = /^[A-Z0-9]{12}$/;
 const ALERT_PAGE = 'https://176-oss.github.io/class/sgb-requests/';
 
 // ---------- 메뉴 (시트 주인이 쓰는 것) ----------
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('수정요청 웹앱')
-    .addItem('1. 처음 설치 / 반 시트 다시 읽기', 'menuSetup')
-    .addItem('2. 입장 코드와 주소 보기', 'menuShowCode')
+    .addItem('1. 명단 붙여넣는 탭 열기', 'menuRoster')
+    .addItem('2. 명단 읽기', 'menuSetup')
+    .addItem('3. 입장 코드 정하기', 'menuCode')
+    .addItem('4. 선생님들께 보낼 글 보기', 'menuInvite')
     .addSeparator()
+    .addItem('담당자 코드 만들기', 'menuAdminCode')
     .addItem('요청 탭 보기 좋게 정리', 'menuFormat')
-    .addItem('반 시트 잠그기', 'menuLockClassSheets')
-    .addItem('반 시트 잠금 풀기', 'menuUnlockClassSheets')
-    .addItem('입장 코드 새로 만들기', 'menuNewCode')
     .addToUi();
+}
+
+// 메뉴는 구글의 기본 창만 쓴다. HTML 창 안의 호출은 크롬의 기본 구글 계정으로 나가서,
+// 시트를 다른 계정으로 열었으면 실패한다. 기본 창은 늘 시트를 연 계정으로 돌아간다.
+function menuRoster() {
+  const ui = SpreadsheetApp.getUi();
+  const book = book_();
+  withLock_(function () { ensureInput_('subjects'); ensureInput_('students'); });
+  book.setActiveSheet(book.getSheetByName(INPUT.students));
+  ui.alert('명단 붙여넣기', [
+    "'" + INPUT.students + "' 탭: 학번(예: 30101)과 이름. 반은 학번에서 저절로 정해집니다.",
+    "'" + INPUT.subjects + "' 탭: 반, 구분, 교과, 담당교사.",
+    '반 칸에는 3-1 이나 3-1, 3-2 처럼 적습니다. 그 학년 모든 반이면 3학년 이라고 적습니다.',
+    '',
+    '첫 줄 제목은 그대로 두고 둘째 줄부터 Ctrl+Shift+V로 붙여넣은 뒤, 메뉴의 [2. 명단 읽기]를 누르세요.',
+  ].join('\n'), ui.ButtonSet.OK);
 }
 
 function menuSetup() {
   const ui = SpreadsheetApp.getUi();
-  const r = withLock_(setup_);
-  const lines = [
-    '반 ' + r.classes + '개, 교과·동아리 ' + r.subjects + '줄, 학생 ' + r.students + '명을 읽었습니다.',
-    '반 시트에 있던 요청 ' + r.imported + '건을 새로 가져왔습니다.',
-  ];
-  if (r.skipped.length) lines.push('형식이 달라 읽지 못한 시트: ' + r.skipped.join(', '));
-  lines.push('', '입장 코드: ' + getCode_());
-  ui.alert('설치했습니다', lines.join('\n'), ui.ButtonSet.OK);
+  tell_(ui, '명단 읽기', function () { return summary_(setup_()); });
 }
 
-function menuShowCode() {
+function menuCode() {
   const ui = SpreadsheetApp.getUi();
-  const page = alertPage_(ScriptApp.getService().getUrl());
-  ui.alert('입장 코드와 주소', '입장 코드: ' + getCode_() + '\n\n'
-    + (page ? '주소: ' + page : '주소는 웹 앱으로 배포한 뒤에 나옵니다.') + '\n\n선생님들께만 알려 주세요.', ui.ButtonSet.OK);
+  const answer = ui.prompt('입장 코드 정하기', '글자와 숫자를 섞어 6~20자로 적으세요. 비워 두면 무작위로 만듭니다.\n바꾸면 이전 코드는 바로 막히고, 선생님들이 새 코드를 다시 넣어야 합니다.', ui.ButtonSet.OK_CANCEL);
+  if (answer.getSelectedButton() !== ui.Button.OK) return;
+  tell_(ui, '입장 코드', function () { return '입장 코드를 정했습니다: ' + saveCode_(answer.getResponseText().trim() || newCode_()); });
 }
 
-function menuNewCode() {
+// 크롬의 기본 구글 계정이 시트 주인이 아니어도 웹앱에서 관리할 수 있게 하는 코드. 만들기 전에는 없다.
+function menuAdminCode() {
   const ui = SpreadsheetApp.getUi();
-  const answer = ui.alert('입장 코드 새로 만들기', '지금 코드는 바로 쓸 수 없게 됩니다. 선생님들이 새 코드를 다시 넣어야 합니다. 계속할까요?', ui.ButtonSet.OK_CANCEL);
+  const answer = ui.alert('담당자 코드 만들기', '웹앱의 [담당자 관리]에 넣는 코드를 새로 만듭니다. 전에 만든 코드는 쓸 수 없게 됩니다. 계속할까요?', ui.ButtonSet.OK_CANCEL);
   if (answer !== ui.Button.OK) return;
-  PropertiesService.getScriptProperties().setProperty('code', newCode_());
-  menuShowCode();
+  const code = newCode_() + newCode_().slice(0, 4);
+  PropertiesService.getScriptProperties().setProperty('adminCode', code);
+  ui.alert('담당자 코드', code + '\n\n명단과 입장 코드를 바꿀 수 있는 코드입니다. 다른 선생님께 알려 주지 마세요.', ui.ButtonSet.OK);
+}
+
+function menuInvite() {
+  const ui = SpreadsheetApp.getUi();
+  tell_(ui, '선생님들께 보낼 글', function () {
+    return invite_() || '아직 주소가 없습니다. 확장 프로그램 > Apps Script에서 배포 > 새 배포 > 웹 앱으로 배포한 뒤 다시 누르세요.';
+  });
+}
+
+function tell_(ui, title, work) {
+  let message;
+  try { message = work(); } catch (e) {
+    if (!e || !e.code) throw e;
+    message = e.message;
+  }
+  ui.alert(title, message, ui.ButtonSet.OK);
+}
+
+function summary_(r) {
+  const lines = ['반 ' + r.classes + '개, 학생 ' + r.students + '명, 교과·동아리 ' + r.subjects + '줄을 읽었습니다.'];
+  if (r.unnamed.length) lines.push('이름이 없는 번호 ' + r.unnamed.length + '개는 뺐습니다: ' + r.unnamed.slice(0, 10).join(', ') + (r.unnamed.length > 10 ? ' 등' : ''));
+  if (r.repeated) lines.push('같은 반에 같은 교과가 두 번 나온 ' + r.repeated + '줄은 먼저 나온 줄만 썼습니다.');
+  if (r.noTeacher) lines.push('담당교사가 비어 있는 것이 ' + r.noTeacher + '줄 있습니다. 그 교과의 요청은 아무에게도 알림이 가지 않습니다.');
+  return lines.join('\n');
+}
+
+function invite_() {
+  const page = alertPage_(ScriptApp.getService().getUrl());
+  return page && ['생기부 수정요청은 아래 주소에서 해 주세요.', page, '입장 코드: ' + getCode_(), '',
+    '크롬이나 엣지로 열고 구글에 로그인한 뒤 이름과 입장 코드를 넣으면 됩니다.',
+    '[알림 켜기]를 누르고 탭을 열어 두면 내게 온 요청을 알려 줍니다.'].join('\n');
 }
 
 function menuFormat() {
@@ -69,120 +119,296 @@ function menuFormat() {
   ui.alert("'" + SHEET.requests + "' 탭을 정리했습니다.");
 }
 
-function menuLockClassSheets() {
-  const ui = SpreadsheetApp.getUi();
-  const answer = ui.alert('반 시트 잠그기', '반 시트를 시트 주인만 고칠 수 있게 잠급니다. 다른 선생님은 웹앱에서만 입력하게 됩니다. 계속할까요?', ui.ButtonSet.OK_CANCEL);
-  if (answer !== ui.Button.OK) return;
-  const sheets = classSheets_();
-  sheets.forEach(function (sheet) {
-    const already = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET)
-      .some(function (p) { return p.getDescription() === LOCK_NOTE; });
-    if (!already) protect_(sheet, LOCK_NOTE);
+// ---------- 명단 읽기 ----------
+
+// 잘못된 줄이 하나라도 있으면 줄 번호를 알려 주고 아무것도 바꾸지 않는다.
+// given은 웹앱에서 보낸 표다. 없으면 시트의 붙여넣는 탭을 읽는다.
+function setup_(given, stamp) {
+  const errors = [];
+  const source = {};
+  Object.keys(INPUT).forEach(function (key) {
+    source[key] = given ? given[key] : inputRows_(key);
+    if (!source[key].length) throw fail_('invalid', "'" + INPUT[key] + "'에 내용이 없습니다.");
   });
-  ui.alert('반 시트 ' + sheets.length + '개를 잠갔습니다.');
-}
-
-function menuUnlockClassSheets() {
-  const ui = SpreadsheetApp.getUi();
-  let count = 0;
-  classSheets_().forEach(function (sheet) {
-    sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).forEach(function (p) {
-      if (p.getDescription() === LOCK_NOTE) { p.remove(); count += 1; }
-    });
-  });
-  ui.alert('반 시트 ' + count + '개의 잠금을 풀었습니다.');
-}
-
-// ---------- 설치: 반 시트 읽기 ----------
-
-function setup_() {
-  Object.keys(SHEET).forEach(function (key) { ensureSheet_(key); });
-  const subjects = [];
-  const students = [];
-  const found = [];
-  const skipped = [];
-  let classes = 0;
-  classSheets_().forEach(function (sheet) {
-    const parsed = parseClassSheet_(sheet.getName(), sheet.getDataRange().getDisplayValues());
-    if (!parsed) { skipped.push(sheet.getName()); return; }
-    classes += 1;
-    parsed.subjects.forEach(function (s) { subjects.push(s); });
-    parsed.students.forEach(function (s) { students.push(s); });
-    parsed.requests.forEach(function (r) { found.push(r); });
-  });
-  if (!classes) throw new Error("'3-1'처럼 이름 붙인 반 시트를 찾지 못했습니다.");
-  replaceRows_('subjects', subjects);
-  replaceRows_('students', students);
-
-  // 이미 가져온 줄(출처가 같은 줄)은 다시 가져오지 않는다. 웹앱에서 고친 내용을 덮어쓰지 않기 위해서다.
-  const known = {};
-  readRows_('requests').forEach(function (r) { if (r['출처']) known[r['출처']] = true; });
-  const fresh = found.filter(function (r) { return !known[r['출처']]; });
-  const now = now_();
-  fresh.forEach(function (r) {
-    r.id = Utilities.getUuid();
-    r['요청시각'] = now;
-    r['버전'] = '1';
-  });
-  appendRows_('requests', fresh);
-  appendRows_('log', fresh.map(function (r) { return logRow_(now, r.id, '시트에서 가져옴', '', null, r); }));
-  formatRequests_();
-  getCode_();
-  return { classes: classes, subjects: subjects.length, students: students.length, imported: fresh.length, skipped: skipped };
-}
-
-// 머리글 이름으로 열을 찾는다. 한 줄에 요청 표, 교과 표, 학생 표가 왼쪽부터 나란히 있다.
-function parseClassSheet_(className, values) {
-  const clean = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ''); };
-  let top = -1;
-  let head = null;
-  for (let i = 0; i < values.length && top < 0; i++) {
-    const row = values[i].map(clean);
-    if (row.indexOf('수정전') >= 0 && row.indexOf('수정후') >= 0) { top = i; head = row; }
+  const roster = readStudents_(source.students, errors);
+  const students = roster.rows;
+  const subjects = readSubjects_(source.subjects, students, errors);
+  if (errors.length) {
+    throw fail_('invalid', '명단을 바꾸지 않았습니다. 아래를 고치고 다시 하세요.\n' + errors.slice(0, 8).join('\n')
+      + (errors.length > 8 ? '\n그 밖에 ' + (errors.length - 8) + '줄 더 있습니다.' : ''));
   }
-  if (top < 0) return null;
-  const after = head.indexOf('수정후');
-  const col = {
-    subject: head.indexOf('교과'), teacher: head.indexOf('담당교사'), no: head.indexOf('학번'), name: head.indexOf('이름'),
-    before: head.indexOf('수정전'), after: after, done: after + 1,
-    subject2: head.indexOf('교과', after + 1),
-  };
-  col.teacher2 = head.indexOf('담당교사', col.subject2 + 1);
-  col.no2 = head.indexOf('학번', after + 1);
-  col.name2 = head.indexOf('이름', col.no2 + 1);
-  if (Object.keys(col).some(function (k) { return col[k] < 0; })) return null;
-
-  const cell = function (row, c) { return String(row[c] == null ? '' : row[c]).trim(); };
-  const subjects = [];
-  const students = [];
-  const requests = [];
-  const body = values.slice(top + 1);
-  body.forEach(function (row) {
-    if (cell(row, col.subject2)) {
-      subjects.push({ '반': className, '구분': cell(row, col.subject2 - 1), '교과': cell(row, col.subject2), '담당교사': cell(row, col.teacher2) });
+  return withLock_(function () {
+    if (given) {
+      if (roster_().stamp !== stamp) throw fail_('conflict', '그사이 명단이 바뀌었습니다. 관리 화면을 닫았다가 다시 열고 고치세요.');
+      ['subjects', 'students'].forEach(function (key) { writeInput_(key, given[key]); });
     }
-    if (/^\d+$/.test(cell(row, col.no2))) {
-      students.push({ '반': className, '학번': cell(row, col.no2), '이름': cell(row, col.name2) });
-    }
+    Object.keys(SHEET).forEach(function (key) { ensureSheet_(key); });
+    replaceRows_('students', students);
+    replaceRows_('subjects', subjects.rows);
+    formatRequests_();
+    getCode_();
+    return {
+      classes: classesOf_(students).length, students: students.length, subjects: subjects.rows.length, repeated: subjects.repeated, unnamed: roster.unnamed,
+      noTeacher: subjects.rows.filter(function (r) { return !r['담당교사']; }).length,
+    };
   });
-  body.forEach(function (row, i) {
-    const subject = cell(row, col.subject);
-    const no = cell(row, col.no);
-    const before = cell(row, col.before);
-    const after2 = cell(row, col.after);
-    if (!subject && !no && !before && !after2) return;
-    const s = subjects.filter(function (x) { return x['교과'] === subject; })[0];
-    const st = students.filter(function (x) { return x['학번'] === no; })[0];
-    const done = cell(row, col.done).indexOf('완료') === 0;
-    requests.push({
-      '반': className, '구분': s ? s['구분'] : '', '교과': subject,
-      '담당교사': s ? s['담당교사'] : cell(row, col.teacher),
-      '학번': no, '이름': st ? st['이름'] : cell(row, col.name),
-      '수정전': before, '수정후': after2, '상태': done ? STATUS.done : STATUS.open,
-      '요청자': '', '처리자': '', '처리시각': '', '출처': className + '!' + (top + 2 + i),
+}
+
+function classesOf_(students) {
+  return Array.from(new Set(students.map(function (s) { return s['반']; })));
+}
+
+// 제목으로 열을 찾는다. 빈 줄과 함께 붙여넣은 제목 줄은 건너뛴다.
+function inputRows_(key) {
+  const sheet = book_().getSheetByName(INPUT[key]);
+  if (!sheet) throw fail_('invalid', "'" + INPUT[key] + "' 탭이 없습니다. 시트 메뉴의 [1. 명단 붙여넣는 탭 열기]를 먼저 누르세요.");
+  const values = sheet.getDataRange().getDisplayValues();
+  const at = inputColumns_(key, values[0]);
+  return labeled_(key, values.slice(1).map(function (row) {
+    return at.map(function (c) { return decode_(String(row[c]).trim()); });
+  }), function (i) { return "'" + INPUT[key] + "' " + (i + 2) + '행: '; });
+}
+
+function inputColumns_(key, titles) {
+  const head = titles.map(function (v) { return String(v).replace(/\s+/g, ''); });
+  const missing = INPUT_COLUMNS[key].filter(function (c) { return head.indexOf(c) < 0; });
+  if (missing.length) throw fail_('invalid', "'" + INPUT[key] + "' 탭의 첫 줄에 제목이 없습니다: " + missing.join(', '));
+  return INPUT_COLUMNS[key].map(function (c) { return head.indexOf(c); });
+}
+
+function labeled_(key, rows, label) {
+  const columns = INPUT_COLUMNS[key];
+  return rows.map(function (row, i) {
+    const r = { at: label(i) };
+    columns.forEach(function (c, j) { r[c] = String(row[j] == null ? '' : row[j]).trim(); });
+    return r;
+  }).filter(function (r) {
+    return columns.some(function (c) { return r[c]; }) && columns.some(function (c) { return r[c] !== c; });
+  });
+}
+
+// 관리 화면에 보일 표. 탭이 없으면 이미 읽어 둔 명단으로 만든다.
+function roster_() {
+  const book = book_();
+  const result = {};
+  Object.keys(INPUT).forEach(function (key) {
+    const rows = book.getSheetByName(INPUT[key]) ? inputRows_(key) : stored_(key);
+    result[key] = rows.map(function (r) { return INPUT_COLUMNS[key].map(function (c) { return r[c]; }); });
+  });
+  result.stamp = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(result), Utilities.Charset.UTF_8).join('.');
+  return result;
+}
+
+function writeInput_(key, rows) {
+  ensureInput_(key);
+  const sheet = book_().getSheetByName(INPUT[key]);
+  const at = inputColumns_(key, sheet.getDataRange().getDisplayValues()[0]);
+  const old = sheet.getLastRow() - 1;
+  const missing = rows.length + 1 - sheet.getMaxRows();
+  if (missing > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missing);
+  INPUT_COLUMNS[key].forEach(function (c, i) {
+    if (old > 0) sheet.getRange(2, at[i] + 1, old, 1).clearContent();
+    sheet.getRange(2, at[i] + 1, rows.length, 1).setNumberFormat('@').setValues(rows.map(function (r) { return [encode_(r[c])]; }));
+  });
+}
+
+function readStudents_(source, errors) {
+  const seen = {};
+  const students = [];
+  const unnamed = []; // 전출 등으로 비어 있는 번호
+  source.forEach(function (r) {
+    const no = r['학번'];
+    if (!/^[1-3](?!00)\d\d(?!00)\d\d$/.test(no)) errors.push(r.at + "학번 '" + no + "'이 30101 같은 다섯 자리가 아닙니다.");
+    else if (seen[no]) errors.push(r.at + '학번 ' + no + '이 두 번 나옵니다.');
+    else if (!r['이름']) unnamed.push(no);
+    else students.push({ '반': no.charAt(0) + '-' + Number(no.slice(1, 3)), '학번': no, '이름': r['이름'] });
+    seen[no] = true;
+  });
+  return { rows: students, unnamed: unnamed };
+}
+
+function readSubjects_(source, students, errors) {
+  const all = classesOf_(students);
+  const seen = {};
+  const rows = [];
+  let repeated = 0;
+  source.forEach(function (r) {
+    const classes = expand_(r['반'], all);
+    if (!classes) { errors.push(r.at + "반 '" + r['반'] + "'을 읽지 못했거나 학생 명단에 없는 반입니다."); return; }
+    if (!r['교과']) { errors.push(r.at + '교과가 비어 있습니다.'); return; }
+    classes.forEach(function (c) {
+      const key = c + '\n' + r['교과'];
+      if (seen[key]) { repeated += 1; return; }
+      seen[key] = true;
+      rows.push({ '반': c, '구분': r['구분'], '교과': r['교과'], '담당교사': r['담당교사'] });
     });
   });
-  return { subjects: subjects, students: students, requests: requests };
+  return { rows: rows, repeated: repeated };
+}
+
+// '3-1', '3-1, 3-2', '3학년'을 반 목록으로 바꾼다. 하나라도 모르는 반이면 null이다.
+function expand_(text, all) {
+  const result = [];
+  const words = String(text).split(/[,\s·\/]+/).filter(Boolean);
+  const known = words.every(function (word) {
+    const grade = /^([1-3])학년$/.exec(word);
+    const one = /^([1-3])-0?(\d+)반?$/.exec(word);
+    const found = all.filter(function (c) { return grade ? c.charAt(0) === grade[1] : !!one && c === one[1] + '-' + one[2]; });
+    found.forEach(function (c) { if (result.indexOf(c) < 0) result.push(c); });
+    return found.length > 0;
+  });
+  return known && result.length ? result : null;
+}
+
+// 붙여넣는 탭을 만든다. 이미 읽어 둔 명단이 있으면 그대로 채워 준다.
+function ensureInput_(key) {
+  const book = book_();
+  if (book.getSheetByName(INPUT[key])) return;
+  const rows = stored_(key);
+  const sheet = book.insertSheet(INPUT[key], 0);
+  const columns = INPUT_COLUMNS[key];
+  // 글자 서식으로 두지 않으면 3-1이 날짜로 바뀐다
+  sheet.getRange(1, 1, sheet.getMaxRows(), columns.length).setNumberFormat('@');
+  sheet.getRange(1, 1, 1, columns.length).setValues([columns]).setFontWeight('bold');
+  sheet.setFrozenRows(1);
+  if (!rows.length) return;
+  const missing = rows.length + 1 - sheet.getMaxRows();
+  if (missing > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missing);
+  sheet.getRange(2, 1, rows.length, columns.length).setNumberFormat('@').setValues(rows.map(function (r) {
+    return columns.map(function (c) { return encode_(r[c]); });
+  }));
+}
+
+function stored_(key) {
+  const rows = readRowsIfAny_(key);
+  return key === 'subjects' ? group_(rows, classesOf_(readRowsIfAny_('students'))) : rows;
+}
+
+function readRowsIfAny_(key) {
+  return book_().getSheetByName(SHEET[key]) ? readRows_(key) : [];
+}
+
+// 교과와 담당교사가 같은 반을 한 줄로 묶는다. 묶어서 담당교사가 달라지는 반이 생기면 묶지 않는다.
+function group_(rows, all) {
+  const groups = [];
+  const index = {};
+  rows.forEach(function (r) {
+    const key = [r['구분'], r['교과'], r['담당교사']].join('\n');
+    if (!index[key]) { index[key] = { classes: [], row: r }; groups.push(index[key]); }
+    if (index[key].classes.indexOf(r['반']) < 0) index[key].classes.push(r['반']);
+  });
+  const first = function (list) {
+    const map = {};
+    list.forEach(function (x) { const k = x[0] + '\n' + x[1]['교과']; if (!map[k]) map[k] = x[1]['구분'] + '\n' + x[1]['담당교사']; });
+    return map;
+  };
+  const before = first(rows.map(function (r) { return [r['반'], r]; }));
+  const after = first([].concat.apply([], groups.map(function (g) { return g.classes.map(function (c) { return [c, g.row]; }); })));
+  if (Object.keys(before).some(function (k) { return before[k] !== after[k]; })) return rows;
+  return groups.map(function (g) {
+    const words = [];
+    GRADES.forEach(function (grade) {
+      const mine = g.classes.filter(function (c) { return c.charAt(0) === grade; });
+      const whole = all.filter(function (c) { return c.charAt(0) === grade; });
+      if (mine.length > 1 && whole.every(function (c) { return mine.indexOf(c) >= 0; })) words.push(grade + '학년');
+      else mine.forEach(function (c) { words.push(c); });
+    });
+    return Object.assign({}, g.row, { '반': words.join(', ') });
+  });
+}
+
+// ---------- 방: 학교용에서 담당자마다 하나씩 만드는 저장용 시트 ----------
+
+let room = null; // 지금 요청의 방 { id, book, owner, name }. 시트용에서는 늘 null이다.
+let opened = null;
+
+function isCentral_() {
+  return !SpreadsheetApp.getActiveSpreadsheet();
+}
+
+function useRoom_(id) {
+  room = opened = null;
+  if (!isCentral_() || !id) return;
+  const saved = ROOM_ID.test(id) ? PropertiesService.getScriptProperties().getProperty('room:' + id) : null;
+  if (!saved) throw fail_('no_room', '없는 수정요청 주소입니다. 담당 선생님께 받은 주소가 맞는지 확인하세요.');
+  room = Object.assign(JSON.parse(saved), { id: id });
+}
+
+function book_() {
+  if (!isCentral_()) return SpreadsheetApp.getActiveSpreadsheet();
+  if (!room) throw fail_('no_room', '수정요청 주소가 없습니다. 담당 선생님께 받은 주소로 여세요.');
+  if (!opened) {
+    try { opened = SpreadsheetApp.openById(room.book); } catch (e) {
+      throw fail_('no_book', '저장용 시트를 열지 못했습니다. 담당 선생님이 시트를 지웠거나 공유를 바꿨는지 확인하세요.');
+    }
+  }
+  return opened;
+}
+
+function codeKey_() {
+  return room ? 'code:' + room.id : 'code';
+}
+
+function email_(user) {
+  try { return String(user.getEmail() || '').toLowerCase(); } catch (e) { return ''; }
+}
+
+// 이 스크립트를 가진 계정과 같은 학교의 계정만 담당자로 시작할 수 있다. 구글은 다른 곳의 계정을 알려 주지 않는다.
+function schoolVisitor_() {
+  const mine = email_(Session.getEffectiveUser());
+  const visitor = email_(Session.getActiveUser());
+  if (!visitor) return '';
+  return visitor === mine || (!/@gmail\.com$/.test(mine) && visitor.split('@')[1] === mine.split('@')[1]) ? visitor : '';
+}
+
+function roomsOf_(email) {
+  const all = PropertiesService.getScriptProperties().getProperties();
+  return Object.keys(all).filter(function (k) { return k.indexOf('room:') === 0; }).map(function (k) {
+    return Object.assign(JSON.parse(all[k]), { id: k.slice(5) });
+  }).filter(function (r) { return r.owner === email; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+}
+
+function startInfo_() {
+  const email = schoolVisitor_();
+  return {
+    start: true, email: email, school: email_(Session.getEffectiveUser()).split('@')[1] || '',
+    rooms: email ? roomsOf_(email).map(function (r) { return { id: r.id, name: r.name, at: r.at }; }) : [],
+  };
+}
+
+function apiCreateRoom_(p) {
+  const email = schoolVisitor_();
+  if (!email) throw fail_('not_admin', '학교 구글 계정으로 열어야 시작할 수 있습니다.');
+  const name = text_(p.name, '이름', 40, true);
+  return withLock_(function () {
+    if (roomsOf_(email).length >= MAX_ROOMS) throw fail_('invalid', '한 계정으로 ' + MAX_ROOMS + '개까지 만들 수 있습니다.');
+    const id = newCode_() + newCode_().slice(0, 4);
+    const book = SpreadsheetApp.create('생기부 수정요청 - ' + name);
+    room = { id: id, book: book.getId(), owner: email, name: name, at: now_() };
+    opened = book;
+    const blank = book.getSheets()[0];
+    ['subjects', 'students'].forEach(function (key) { ensureInput_(key); });
+    book.deleteSheet(blank);
+    SpreadsheetApp.flush();
+    const given = give_(book, email);
+    PropertiesService.getScriptProperties().setProperty('room:' + id, JSON.stringify({ book: room.book, owner: email, name: name, at: room.at }));
+    getCode_();
+    return { id: id, name: name, given: given };
+  });
+}
+
+// 시트를 담당자의 드라이브로 넘긴다. 이 스크립트의 계정은 편집자로 남아 계속 읽고 쓴다.
+// 학교 설정 때문에 넘기지 못하면 편집자로만 넣는다.
+function give_(book, email) {
+  if (email === email_(Session.getEffectiveUser())) return true;
+  try {
+    Drive.Permissions.create({ type: 'user', role: 'owner', emailAddress: email }, book.getId(), { transferOwnership: true, moveToNewOwnersRoot: true });
+    return true;
+  } catch (e) {
+    console.error('소유권을 넘기지 못함: ' + e);
+    book.addEditor(email);
+    return false;
+  }
 }
 
 // ---------- 웹앱 ----------
@@ -198,6 +424,7 @@ function doGet() {
 function alertPage_(url) {
   const m = /^https:\/\/script\.google\.com\/(?:a\/macros\/([\w.-]+)|a\/([\w.-]+)\/macros|macros)\/s\/([\w-]+)\/exec$/.exec(url || '');
   if (!m) return '';
+  if (room) return ALERT_PAGE + '#' + m[3] + '/' + room.id;
   const domain = m[1] || m[2];
   return ALERT_PAGE + '#' + m[3] + (domain ? '@' + domain : '');
 }
@@ -205,10 +432,22 @@ function alertPage_(url) {
 // 화면이 부르는 하나뿐인 입구. 오류도 값으로 돌려준다.
 function api(action, auth, payload) {
   try {
+    const admin = { adminLoad: apiAdminLoad_, adminRoster: roster_, adminSave: apiAdminSave_, adminCode: apiAdminCode_ };
+    useRoom_(String((auth || {}).room || ''));
+    if (isCentral_() && !room) {
+      if (action === 'hello') return { ok: true, data: startInfo_() };
+      if (action === 'createRoom') return { ok: true, data: apiCreateRoom_(payload || {}) };
+    }
+    if (action === 'hello') return { ok: true, data: { admin: isOwner_(), byCode: !room && !!adminCode_(), name: room ? room.name : '' } };
+    if (Object.prototype.hasOwnProperty.call(admin, action)) {
+      const given = cleanCode_((auth || {}).admin);
+      if (!isOwner_() && !(given && !isCentral_() && given === adminCode_())) throw fail_('not_admin', given ? '담당자 코드가 맞지 않습니다.' : '담당자만 쓸 수 있습니다.');
+      return { ok: true, data: admin[action](payload || {}) };
+    }
     const actions = { load: apiLoad_, list: apiList_, create: apiCreate_, update: apiUpdate_, status: apiStatus_, history: apiHistory_ };
     if (!Object.prototype.hasOwnProperty.call(actions, action)) throw fail_('bad_request', '알 수 없는 요청입니다.');
     const a = auth || {};
-    if (String(a.code || '').trim().toUpperCase() !== getCode_()) throw fail_('bad_code', '입장 코드가 맞지 않습니다.');
+    if (cleanCode_(a.code) !== getCode_()) throw fail_('bad_code', '입장 코드가 맞지 않습니다.');
     const who = text_(a.name, '이름', MAX_NAME, true);
     return { ok: true, data: actions[action](payload || {}, who) };
   } catch (e) {
@@ -216,6 +455,57 @@ function api(action, auth, payload) {
     console.error(e && e.stack ? e.stack : e);
     return { ok: false, code: 'server', message: '저장소에서 오류가 났습니다. 잠시 뒤 다시 해 보세요.' };
   }
+}
+
+// 구글이 알려 준 접속 계정이 이 시트의 주인인지 본다. 다른 사람의 계정은 빈 값이거나 주인과 다르다.
+function isOwner_() {
+  if (isCentral_()) return !!room && schoolVisitor_() === room.owner;
+  try {
+    const owner = book_().getOwner();
+    const mine = owner ? String(owner.getEmail() || '').toLowerCase() : '';
+    return !!mine && String(Session.getActiveUser().getEmail() || '').toLowerCase() === mine;
+  } catch (e) {
+    return false;
+  }
+}
+
+function adminCode_() {
+  return PropertiesService.getScriptProperties().getProperty('adminCode') || '';
+}
+
+function apiAdminLoad_() {
+  const classes = {};
+  readRowsIfAny_('students').forEach(function (s) { classes[s['반']] = (classes[s['반']] || 0) + 1; });
+  return { code: getCode_(), classes: classes, invite: invite_(), sheet: book_().getUrl() };
+}
+
+function apiAdminSave_(p) {
+  const given = {};
+  Object.keys(INPUT).forEach(function (key) {
+    const rows = p[key];
+    if (!Array.isArray(rows) || !rows.every(Array.isArray)) throw fail_('bad_request', '명단의 모양이 올바르지 않습니다.');
+    if (rows.length > MAX_ROWS) throw fail_('invalid', INPUT[key] + '은 ' + MAX_ROWS + '줄까지 넣을 수 있습니다.');
+    given[key] = labeled_(key, rows, function (i) { return INPUT[key] + ' ' + (i + 1) + '번째 줄: '; });
+    given[key].forEach(function (r) {
+      if (INPUT_COLUMNS[key].some(function (c) { return r[c].length > 200; })) throw fail_('invalid', r.at + '한 칸에 200자까지 적을 수 있습니다.');
+    });
+  });
+  const message = summary_(setup_(given, p.stamp));
+  return { message: message, admin: apiAdminLoad_(), roster: roster_() };
+}
+
+function apiAdminCode_(p) {
+  saveCode_(p.code);
+  return apiAdminLoad_();
+}
+
+function saveCode_(value) {
+  const code = cleanCode_(value);
+  if (!/^[A-Z0-9가-힣]{6,20}$/.test(code) || !/\d/.test(code) || !/[A-Z가-힣]/.test(code)) {
+    throw fail_('invalid', '입장 코드는 글자와 숫자를 섞어 6~20자로 적으세요. 띄어쓰기와 기호는 쓸 수 없습니다.');
+  }
+  PropertiesService.getScriptProperties().setProperty(codeKey_(), code);
+  return code;
 }
 
 function apiLoad_() {
@@ -366,12 +656,8 @@ function withLock_(work) {
   }
 }
 
-function classSheets_() {
-  return SpreadsheetApp.getActiveSpreadsheet().getSheets().filter(function (s) { return CLASS_SHEET.test(s.getName()); });
-}
-
 function ensureSheet_(key) {
-  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const book = book_();
   let sheet = book.getSheetByName(SHEET[key]);
   if (sheet) return sheet;
   sheet = book.insertSheet(SHEET[key], book.getSheets().length);
@@ -409,13 +695,14 @@ function formatRequests_() {
 
 function protect_(sheet, note) {
   const p = sheet.protect().setDescription(note);
+  if (room) { p.setWarningOnly(true); return; } // 시트를 담당자에게 넘긴 뒤에도 이 스크립트가 쓸 수 있어야 한다
   p.removeEditors(p.getEditors()); // 시트 주인은 빠지지 않는다
   if (p.canDomainEdit()) p.setDomainEdit(false);
 }
 
 function readRows_(key) {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET[key]);
-  if (!sheet) throw fail_('not_ready', "아직 설치하지 않았습니다. 시트의 [수정요청 웹앱] 메뉴에서 '처음 설치'를 누르세요.");
+  const sheet = book_().getSheetByName(SHEET[key]);
+  if (!sheet) throw fail_('not_ready', '아직 명단이 없습니다. 담당 선생님이 먼저 명단을 넣어야 합니다.');
   const count = sheet.getLastRow() - 1;
   if (count < 1) return [];
   const columns = COLUMNS[key];
@@ -481,10 +768,14 @@ function now_() {
   return Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm');
 }
 
+function cleanCode_(value) {
+  return String(value == null ? '' : value).normalize('NFC').trim().toUpperCase();
+}
+
 function getCode_() {
   const props = PropertiesService.getScriptProperties();
-  let code = props.getProperty('code');
-  if (!code) { code = newCode_(); props.setProperty('code', code); }
+  let code = props.getProperty(codeKey_());
+  if (!code) { code = newCode_(); props.setProperty(codeKey_(), code); }
   return code;
 }
 
@@ -492,5 +783,6 @@ function getCode_() {
 function newCode_() {
   const letters = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
   const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid());
-  return digest.slice(0, 8).map(function (b) { return letters.charAt((b + 256) % 256 % letters.length); }).join('');
+  const code = digest.slice(0, 8).map(function (b) { return letters.charAt((b + 256) % 256 % letters.length); }).join('');
+  return /\d/.test(code) && /[A-Z]/.test(code) ? code : newCode_(); // 직접 정할 때와 같은 규칙: 글자와 숫자를 섞는다
 }
