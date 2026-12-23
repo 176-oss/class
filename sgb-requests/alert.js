@@ -6,7 +6,7 @@
   const KEY = 'sgb.requests.app';
   const TITLE = '생기부 수정요청';
   const LOCAL = location.hostname === 'localhost';
-  // 학교용 웹앱의 배포 번호. 비어 있으면 [담당자로 시작하기]를 보이지 않는다.
+  // 학교용 웹앱의 배포 번호. [담당자로 시작하기]가 이 웹앱을 연다.
   const CENTRAL = LOCAL ? 'local' : 'AKfycbzv_elf4Se-ht7_DHy8CaimGpEKzoPKIWos59C0iBzbUBrsMUpm9nHN0LTZdOQ3DfPHFw';
   const state = { app: '', open: null, fresh: 0, signedIn: false, heard: 0, frame: null, inner: null, pip: null, on: false, login: false, asked: false };
 
@@ -15,9 +15,7 @@
   function parse(text) {
     const t = String(text || '').trim();
     if (LOCAL && /^#?local(\/[A-Z0-9]{12})?$/.test(t)) return t.replace('#', '');
-    const url = /^https:\/\/script\.google\.com\/(?:a\/macros\/([\w.-]+)|a\/([\w.-]+)\/macros|macros)\/s\/([\w-]{20,})\/exec(?:\?r=([A-Z0-9]{12})$)?/.exec(t);
-    if (url) return url[3] + (url[1] || url[2] ? '@' + (url[1] || url[2]) : '') + (url[4] ? '/' + url[4] : '');
-    const hash = /^(?:https:\/\/176-oss\.github\.io\/class\/sgb-requests\/(?:index\.html)?)?#([\w-]{20,}(?:@[\w.-]+)?(?:\/[A-Z0-9]{12})?)$/.exec(t);
+    const hash = /^#([\w-]{20,}(?:@[\w.-]+)?(?:\/[A-Z0-9]{12})?)$/.exec(t);
     return hash ? hash[1] : '';
   }
   function address(app) {
@@ -48,12 +46,11 @@
   function save(app) { try { localStorage.setItem(KEY, app); } catch { /* 저장이 막힌 브라우저 */ } }
 
   function start() {
-    $('begin').hidden = !CENTRAL;
-    if (CENTRAL && location.hash === '#start') { open(CENTRAL); return; }
+    if (location.hash === '#start') { open(CENTRAL); return; }
     const given = parse(location.hash);
     let app = saved();
     if (given && given !== app && (!app || confirm('지금까지 쓰던 것과 다른 수정요청 주소입니다. 새 주소로 바꿀까요?'))) { app = given; save(app); }
-    if (!app) { $('setup').hidden = false; $('address').focus(); return; }
+    if (!app) { $('setup').hidden = false; return; }
     open(app);
   }
   function open(app) {
@@ -84,13 +81,6 @@
   }
   window.addEventListener('focus', retry);
   document.addEventListener('visibilitychange', retry);
-  $('setup').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const app = parse($('address').value);
-    $('setupError').hidden = !!app;
-    $('setupError').textContent = app ? '' : '수정요청 주소가 아닙니다. 안내받은 주소 전체를 붙여넣으세요.';
-    if (app) { save(app); open(app); }
-  });
 
   // ---------- 웹앱이 보내는 건수 ----------
   function fromFrame(e) {
