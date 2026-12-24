@@ -97,6 +97,11 @@ const HIS = new RegExp(`${B}그의(?![가-힣])`, 'g');
 const PRONOUN = new RegExp(`${B}(그는|그가|그녀는|그녀가|그녀의)(?![가-힣])`, 'g');
 const TEACHER_WORD = new RegExp(`${B}(교사는|교사가|담임교사는|담임교사가|담임은|담임이|본 교사|본교사)`, 'g');
 const TEACHER_VERB = /(지도함|지도하였음|칭찬함|칭찬하였음|격려함|격려하였음|조언함|조언하였음|권유함|권유하였음|당부함|당부하였음)$/;
+// 교사가 볼 수 없는 학생의 마음속을 단정하는 끝말. 문장이나 마디(쉼표) 끝에서만 찾는다.
+// INNER 의 앞 묶음은 작성 도우미 textgenerator-v2/js/core/grid.js INNER_RE 와 같은 기준
+const INNER = /(?:이해함|이해하게 됨|이해하였음|이해했음|알게 됨|알게 되었음|깨달음|깨닫게 됨|깨달았음|느낌|느끼게 됨|느꼈음|생각하게 됨|다짐함|다짐하게 됨|결심함|결심하게 됨|(?:알|느낄|깨달을) 수 있었음)(?=\s*[.,]|\s*$)/gm;
+// 학생이 직접 쓴 소감처럼 읽히는 끝말
+const FEELING = /(?:(?<=[가-힣]고 )싶음|(?<=[가-힣]고 )싶었음|(?<=[가-힣]고 )싶어짐|재미있었음|재밌었음|즐거웠음|좋았음|뿌듯함|뿌듯했음|신기했음|아쉬웠음|힘들었음|어려웠음)(?=\s*[.,]|\s*$)/gm;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function checkViewpoint(text, names, out) {
@@ -110,6 +115,8 @@ function checkViewpoint(text, names, out) {
     const m = text.slice(start, ce).match(TEACHER_VERB);
     if (m) out.push({ ruleId: 'viewpoint-teacher', level: 'warn', start: ce - m[0].length, end: ce, reason: '교사의 행위로 끝나는 문장. 학생의 행동·변화로 쓰는지 확인' });
   }
+  for (const m of text.matchAll(INNER)) out.push({ ruleId: 'viewpoint-inner', level: 'warn', start: m.index, end: m.index + m[0].length, reason: '학생의 마음속을 단정한 말. 교사가 보고 들은 행동(설명함, 적용함, 발표함, 정리함 등)으로 쓰는지 확인' });
+  for (const m of text.matchAll(FEELING)) out.push({ ruleId: 'viewpoint-inner', level: 'warn', start: m.index, end: m.index + m[0].length, reason: '학생이 쓴 소감처럼 읽히는 말. 교사가 보고 들은 행동이나 학생이 한 말(소감을 밝힘 등)로 쓰는지 확인' });
   const seen = new Set();
   for (const full of names || []) {
     const n = String(full || '').trim();
