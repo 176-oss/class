@@ -17,6 +17,7 @@ export const RULES = {
   'viewpoint-first': { label: '1인칭', basis: { mid: '선생님 기준', high: '선생님 기준' } },
   'viewpoint-pronoun': { label: '대명사', basis: { mid: '선생님 기준', high: '선생님 기준' } },
   'viewpoint-teacher': { label: '교사 주어', basis: { mid: '선생님 기준', high: '선생님 기준' } },
+  'viewpoint-inner': { label: '교사 관찰 시점 아님', basis: { mid: '선생님 기준', high: '선생님 기준' } },
   'viewpoint-name': { label: '학생 이름·호칭', basis: { mid: '선생님 기준', high: '선생님 기준' } },
   period: { label: '마침표 없음', basis: { mid: '선생님 기준', high: '선생님 기준' } },
   'space-double': { label: '두 칸 띄어쓰기', basis: { mid: '선생님 기준', high: '선생님 기준' } },

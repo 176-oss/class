@@ -58,6 +58,15 @@ test('관찰자 시점: 1인칭, 대명사, 이름, 교사 주어', () => {
   assert.ok(!ids('그는 것을 좋아함.').includes('viewpoint-first'));
 });
 
+test('교사 관찰 시점: 마음속을 단정하거나 소감처럼 읽히는 끝말은 확인', () => {
+  const t = '광합성의 원리를 이해함. 협력의 중요성을 깨달음, 탐구의 즐거움을 느낌.\n실험 결과를 표로 정리해 발표함.';
+  const p = find(t, 'viewpoint-inner');
+  assert.deepEqual(p.map((i) => i.text), ['이해함', '깨달음', '느낌']);
+  assert.ok(p.every((i) => i.level === 'warn' && i.label === '교사 관찰 시점 아님'));
+  for (const s of ['원리를 알 수 있었음.', '실험이 재미있었음.', '과학자가 되고 싶음.', '첫 줄에서 느낌\n발표함.']) assert.ok(ids(s).includes('viewpoint-inner'), s);
+  for (const s of ['원리를 이해하고 이를 적용해 문제를 해결함.', '느낌표를 바르게 씀.', '깨달음을 글로 정리해 발표함.', '실험이 재미있었다고 소감을 밝힘.', '원리를 이해함을 발표로 보여 줌.']) assert.ok(!ids(s).includes('viewpoint-inner'), s);
+});
+
 test('마침표: 문장(줄) 끝에 없으면 오류, 괄호 머리말 줄은 건너뜀', () => {
   const p = find('토론에 참여함\n발표함.', 'period');
   assert.equal(p.length, 1);

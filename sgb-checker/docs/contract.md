@@ -63,6 +63,7 @@
 | `ending` / `ending-noun` | 오류(~다, ~요 등) / 확인(명사로 끝남) | 중 30, 고 30 |
 | `viewpoint-first`, `viewpoint-pronoun`, `viewpoint-name` | 오류 ('우리는'은 확인) | 선생님 기준 |
 | `viewpoint-teacher` | 확인 | 선생님 기준 |
+| `viewpoint-inner` (교사 관찰 시점 아님: 문장·마디 끝의 '이해함, 깨달음, 느낌'이나 '재미있었음, 하고 싶음'. 앞 묶음은 작성 도우미 `grid.js` `INNER_RE`와 같은 기준) | 확인 | 선생님 기준 |
 | `period`, `space-double` | 오류 | 선생님 기준 |
 | `space-edge` | 확인 | 선생님 기준 |
 | `bullet` / `special-char` | 오류 / 확인 | 중 30, 고 30 |
