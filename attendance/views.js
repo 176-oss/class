@@ -8,6 +8,7 @@ import { makeStudentFilter } from './shared/model.js';
 import { getRoster, rosterOn, nameFor, stuLabel } from './roster.js';
 import { store, deleteRecord, restoreRecord, setDocsSubmitted, addMissingPainDocs } from './store.js';
 import { RecordForm } from './form.js';
+import { openNoticeSheet } from './notice.js';
 import { esc, icon, quota, toast, openSheet, closeSheet, josa, seg } from './ui.js';
 
 const ymLabel = (ym) => `${Number(ym.slice(0, 4))}년 ${Number(ym.slice(5, 7))}월`;
@@ -265,6 +266,7 @@ export const recordsView = {
     });
     const body = main.querySelector('#records-body');
     body.addEventListener('click', (e) => {
+      if (e.target.closest('[data-act="notice"]')) { openNoticeSheet(this.noticeItems || []); return; }
       const b = e.target.closest('[data-receive]');
       if (!b) return;
       e.stopPropagation();
@@ -337,12 +339,14 @@ export const recordsView = {
       }
       const dir = sort === 'old' ? 1 : -1;
       items.sort((a, b) => dir * (a.baseDate < b.baseDate ? -1 : a.baseDate > b.baseDate ? 1 : 0) || a.no - b.no || (a.key < b.key ? -1 : 1));
+      this.noticeItems = items; // 안내 메시지도 화면에 보이는 목록(월·번호·종류 필터)만
       const groups = new Map();
       for (const m of items) {
         if (!groups.has(m.baseDate)) groups.set(m.baseDate, []);
         groups.get(m.baseDate).push(m);
       }
-      body.innerHTML = `<p class="small muted num" style="margin:0" data-testid="unpaid-count">미제출 서류 ${items.length}건</p>
+      body.innerHTML = `<div class="unpaid-head"><p class="small muted num" style="margin:0" data-testid="unpaid-count">미제출 서류 ${items.length}건</p>
+        <button type="button" class="btn btn-secondary btn-sm" data-act="notice">안내 메시지 만들기</button></div>
         <section class="card card-flush" data-testid="unpaid-list">${[...groups].map(([date, ms]) => `
           <div class="list-group-head"><span class="num">${esc(formatDateKo(date))}</span><span class="num">${ms.length}건</span></div>
           <ul class="list">${ms.map(unpaidRow).join('')}</ul>`).join('')}</section>`;
